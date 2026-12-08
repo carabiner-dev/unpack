@@ -6,7 +6,9 @@ package artifact
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // SPDX 2 requires SHA-1 of every file
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"testing/fstest"
 
 	"github.com/google/uuid"
+	intoto "github.com/in-toto/attestation/go/v1"
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,6 +147,70 @@ func newTestUnpacker(decomposers ...Decomposer) *Unpacker {
 func sha256Hex(data string) string {
 	sum := sha256.Sum256([]byte(data))
 	return hex.EncodeToString(sum[:])
+}
+
+// TestExtractHashes checks the hashes an artifact's file node carries: the
+// default set, the set the options name, and the refusal of an algorithm a
+// node cannot record.
+func TestExtractHashes(t *testing.T) {
+	t.Parallel()
+	data := []byte("GOBIN example.com/tool")
+	sum1 := sha1.Sum(data) //nolint:gosec // SPDX 2 requires SHA-1 of every file
+	sum256 := sha256.Sum256(data)
+	sum512 := sha512.Sum512(data)
+	want := map[sbom.HashAlgorithm]string{
+		sbom.HashAlgorithm_SHA1:   hex.EncodeToString(sum1[:]),
+		sbom.HashAlgorithm_SHA256: hex.EncodeToString(sum256[:]),
+		sbom.HashAlgorithm_SHA512: hex.EncodeToString(sum512[:]),
+	}
+
+	for _, tc := range []struct {
+		name       string
+		algorithms []intoto.HashAlgorithm
+		expect     []sbom.HashAlgorithm
+		mustErr    bool
+	}{
+		{
+			name:       "defaults",
+			algorithms: DefaultOptions.Algorithms,
+			expect:     []sbom.HashAlgorithm{sbom.HashAlgorithm_SHA1, sbom.HashAlgorithm_SHA256, sbom.HashAlgorithm_SHA512},
+		},
+		{
+			name:   "empty-means-defaults",
+			expect: []sbom.HashAlgorithm{sbom.HashAlgorithm_SHA1, sbom.HashAlgorithm_SHA256, sbom.HashAlgorithm_SHA512},
+		},
+		{
+			name:       "without-sha1",
+			algorithms: []intoto.HashAlgorithm{intoto.AlgorithmSHA256, intoto.AlgorithmSHA512},
+			expect:     []sbom.HashAlgorithm{sbom.HashAlgorithm_SHA256, sbom.HashAlgorithm_SHA512},
+		},
+		{
+			name:       "unsupported",
+			algorithms: []intoto.HashAlgorithm{intoto.AlgorithmSHA256, intoto.AlgorithmGitBlob},
+			mustErr:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u := newTestUnpacker(&fakeDecomposer{name: "fake", magic: "GOBIN "})
+			u.Options.Algorithms = tc.algorithms
+
+			lists, err := u.Extract(t.Context(), &Filesystem{FS: testFS(), Only: []string{"bin/tool"}})
+			if tc.mustErr {
+				require.Error(t, err)
+				require.Empty(t, lists)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, lists, 1)
+
+			hashes := lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetHashes()
+			require.Len(t, hashes, len(tc.expect))
+			for _, algo := range tc.expect {
+				assert.Equal(t, want[algo], hashes[int32(algo)], algo.String())
+			}
+		})
+	}
 }
 
 func TestExtractFilesystem(t *testing.T) {

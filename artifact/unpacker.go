@@ -6,8 +6,6 @@ package artifact
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +14,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/carabiner-dev/hasher"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/google/uuid"
+	intoto "github.com/in-toto/attestation/go/v1"
 	"github.com/protobom/protobom/pkg/sbom"
 	"golang.org/x/sync/errgroup"
 
@@ -70,13 +70,44 @@ type Options struct {
 
 	// Concurrency is how many files are probed at once.
 	Concurrency int
+
+	// Algorithms are the hashes computed for each artifact and recorded
+	// on its file node. Empty means DefaultAlgorithms. Set it to leave an
+	// algorithm out (SHA-1, say) or to add one; only the algorithms an
+	// SBOM can carry are accepted (see hashAlgorithms), and Extract
+	// rejects any other.
+	Algorithms []intoto.HashAlgorithm
+}
+
+// DefaultAlgorithms are the hashes an artifact's file node carries unless
+// Options.Algorithms says otherwise. SHA-1 is among them because SPDX 2
+// requires it of every file.
+var DefaultAlgorithms = []intoto.HashAlgorithm{
+	intoto.AlgorithmSHA1,
+	intoto.AlgorithmSHA256,
+	intoto.AlgorithmSHA512,
+}
+
+// hashAlgorithms maps the algorithms Options.Algorithms may name to the
+// ones a node records.
+var hashAlgorithms = map[intoto.HashAlgorithm]sbom.HashAlgorithm{
+	intoto.AlgorithmMD5:      sbom.HashAlgorithm_MD5,
+	intoto.AlgorithmSHA1:     sbom.HashAlgorithm_SHA1,
+	intoto.AlgorithmSHA224:   sbom.HashAlgorithm_SHA224,
+	intoto.AlgorithmSHA256:   sbom.HashAlgorithm_SHA256,
+	intoto.AlgorithmSHA384:   sbom.HashAlgorithm_SHA384,
+	intoto.AlgorithmSHA512:   sbom.HashAlgorithm_SHA512,
+	intoto.AlgorithmSHA3_256: sbom.HashAlgorithm_SHA3_256,
+	intoto.AlgorithmSHA3_384: sbom.HashAlgorithm_SHA3_384,
+	intoto.AlgorithmSHA3_512: sbom.HashAlgorithm_SHA3_512,
 }
 
 // DefaultOptions is the configuration used by NewUnpacker: everything
-// enabled, nothing skipped, essential networking.
+// enabled, nothing skipped, essential networking, the default hashes.
 var DefaultOptions = Options{
 	Enabled:     true,
 	Concurrency: defaultConcurrency,
+	Algorithms:  DefaultAlgorithms,
 }
 
 // DefaultSystemSkips are the paths left out when scanning a whole system,
@@ -128,6 +159,7 @@ type Unpacker struct {
 // Options.
 func (u *Unpacker) DefaultsFor(parentSubjectType string) Options {
 	opts := DefaultOptions
+	opts.Algorithms = slices.Clone(opts.Algorithms)
 	if slices.Contains(systemRootParents, parentSubjectType) {
 		opts.Skip = slices.Clone(DefaultSystemSkips)
 	}
@@ -140,6 +172,22 @@ func (u *Unpacker) DefaultsFor(parentSubjectType string) Options {
 		opts.Decomposers[name] = enabled
 	}
 	return opts
+}
+
+// algorithms returns the hashes to compute for each artifact: the ones the
+// options name, or DefaultAlgorithms when they name none. It fails on an
+// algorithm a node cannot record.
+func (u *Unpacker) algorithms() ([]intoto.HashAlgorithm, error) {
+	algos := u.Options.Algorithms
+	if len(algos) == 0 {
+		algos = DefaultAlgorithms
+	}
+	for _, algo := range algos {
+		if _, ok := hashAlgorithms[algo]; !ok {
+			return nil, fmt.Errorf("unsupported hash algorithm %q", algo)
+		}
+	}
+	return algos, nil
 }
 
 // active returns the decomposers the options let run, in a stable order.
@@ -164,7 +212,8 @@ func (u *Unpacker) active() []Decomposer {
 
 // Extract probes the files of the subject and returns one NodeList per
 // artifact found. Each list is rooted at a file node carrying the artifact's
-// path and SHA-256, related through a generatedFrom edge to the package graph
+// path and hashes (see Options.Algorithms), related through a generatedFrom
+// edge to the package graph
 // the decomposer read out of it. A file no decomposer claims is skipped;
 // an error reading one artifact does not stop the others and is returned,
 // joined with the rest, alongside the lists that succeeded.
@@ -191,6 +240,11 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 	decomposers := u.active()
 	if len(decomposers) == 0 {
 		return nil, nil
+	}
+
+	algos, err := u.algorithms()
+	if err != nil {
+		return nil, err
 	}
 
 	fsys, err := src.FileSystem()
@@ -220,7 +274,7 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			results[i], errs[i] = u.probe(gctx, fsys, path, decomposers, dOpts)
+			results[i], errs[i] = u.probe(gctx, fsys, path, decomposers, dOpts, algos)
 			return nil
 		})
 	}
@@ -250,6 +304,7 @@ var (
 
 func (u *Unpacker) probe(
 	ctx context.Context, fsys fs.FS, path string, decomposers []Decomposer, dOpts *api.DecomposerOptions,
+	algos []intoto.HashAlgorithm,
 ) (*api.Extraction, error) {
 	f, err := fsys.Open(path)
 	if err != nil {
@@ -295,7 +350,7 @@ func (u *Unpacker) probe(
 		if nl == nil {
 			continue
 		}
-		wrapped, err := wrapInFile(nl, path, ra, info.Size())
+		wrapped, err := wrapInFile(nl, path, ra, info.Size(), algos)
 		if err != nil {
 			return nil, err
 		}
@@ -322,11 +377,16 @@ func readerAt(f fs.File, header []byte, size int64) (io.ReaderAt, error) {
 }
 
 // wrapInFile builds the list returned for one artifact: a file node carrying
-// the path and SHA-256 of the artifact as the root, with the decomposer's
-// graph related to it as what the file was generated from.
-func wrapInFile(graph *sbom.NodeList, path string, ra io.ReaderAt, size int64) (*sbom.NodeList, error) {
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(ra, 0, size)); err != nil {
+// the path of the artifact and its hashes in algos, which hashAlgorithms
+// must know, as the root, with the decomposer's graph related to it as what
+// the file was generated from.
+func wrapInFile(
+	graph *sbom.NodeList, path string, ra io.ReaderAt, size int64, algos []intoto.HashAlgorithm,
+) (*sbom.NodeList, error) {
+	h := hasher.New()
+	h.Options.Algorithms = algos
+	sets, err := h.HashReaders([]io.Reader{io.NewSectionReader(ra, 0, size)})
+	if err != nil {
 		return nil, fmt.Errorf("hashing %q: %w", path, err)
 	}
 
@@ -335,9 +395,10 @@ func wrapInFile(graph *sbom.NodeList, path string, ra io.ReaderAt, size int64) (
 		Type:     sbom.Node_FILE,
 		Name:     path,
 		FileName: path,
-		Hashes: map[int32]string{
-			int32(sbom.HashAlgorithm_SHA256): hex.EncodeToString(h.Sum(nil)),
-		},
+		Hashes:   make(map[int32]string, len(algos)),
+	}
+	for algo, value := range (*sets)[0] {
+		file.Hashes[int32(hashAlgorithms[algo])] = value
 	}
 	nl := sbom.NewNodeList()
 	nl.AddRootNode(file)
