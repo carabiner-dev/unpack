@@ -123,9 +123,10 @@ and system roots** to the `api.SubjectDefaults` trait and not
 **codebases**: the jars lying in a source tree are build outputs and
 test fixtures. The same switches apply: `--skip-artifact jar`
 on either command, `--no-artifacts` on `unpack image`, and the
-`ArtifactDecomposers` map on the image unpacker. The default skip list
-for system directories applies too, so the jars of a distribution's own
-packages under `/usr/share/java` are left to the system decomposers.
+`ArtifactDecomposers` map on the image unpacker. What the scan leaves out
+by default (the files of installed packages, or the system directories)
+applies too, so the jars of a distribution's own packages under
+`/usr/share/java` are left to the system decomposers.
 
 ## Limits
 

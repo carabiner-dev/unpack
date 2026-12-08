@@ -181,8 +181,9 @@ type artifactOptions struct {
 	// relative to the root.
 	SkipPaths []string
 
-	// ScanSystemDirs also scans the system directories a whole-system
-	// scan skips by default.
+	// ScanSystemDirs also scans what a whole-system scan skips by
+	// default: the files of the installed packages, or the system
+	// directories where the package manager does not list them.
 	ScanSystemDirs bool
 }
 
@@ -207,7 +208,7 @@ func (ao *artifactOptions) Config() *command.OptionsSetConfig {
 				},
 				"scan-system-dirs": {
 					Long: "scan-system-dirs",
-					Help: "also scan the system directories skipped by default (/usr/bin, /usr/lib, /etc, ...)",
+					Help: "also scan what is skipped by default: the files of the installed packages, or the system directories (/usr/bin, /usr/lib, /etc, ...) where the package manager does not list them",
 				},
 			},
 		}

@@ -67,12 +67,21 @@ func pushTestImage(t *testing.T, registryHost string, extra ...tarEntrySpec) (st
 		dir("etc"),
 		file("etc/os-release", alpineOSRelease),
 	}, extra...)
+	return pushImage(t, registryHost, "test/minialpine:v1", entries...)
+}
+
+// pushImage builds a single-arch image out of the entries and pushes it to
+// the test registry under the given repository and tag, returning its
+// reference and digest.
+func pushImage(t *testing.T, registryHost, repoTag string, entries ...tarEntrySpec) (string, v1.Hash) {
+	t.Helper()
+
 	layer := makeLayer(t, entries...)
 	img := makeImage(t, layer)
 	img, err := mutate.ConfigFile(img, &v1.ConfigFile{Architecture: "amd64", OS: "linux"})
 	require.NoError(t, err)
 
-	refStr := registryHost + "/test/minialpine:v1"
+	refStr := registryHost + "/" + repoTag
 	ref, err := name.ParseReference(refStr)
 	require.NoError(t, err)
 	require.NoError(t, remote.Write(ref, img))
@@ -162,7 +171,7 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		dir("usr"), dir("usr/local"), dir("usr/local/bin"),
 		file("usr/local/bin/tool", string(bin)),
 		file("usr/local/bin/script", "#!/bin/sh\necho hi\n"),
-		// A copy in a system directory, skipped by default.
+		// A copy in a system directory that no package owns.
 		dir("usr/bin"), file("usr/bin/systool", string(bin)),
 	)
 
@@ -193,8 +202,9 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		nl := lists[0]
 
 		files, pkgs := contained(nl)
-		require.Len(t, files, 1, "the script is not an artifact and /usr/bin is skipped by default")
-		tool := files[0]
+		require.Len(t, files, 2, "the script is not an artifact; no package owns the copy in /usr/bin")
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
+		tool := files[1]
 		assert.Equal(t, "usr/local/bin/tool", tool.GetName())
 		sum := sha256.Sum256(bin)
 		assert.Equal(t, hex.EncodeToString(sum[:]), tool.GetHashes()[int32(sbom.HashAlgorithm_SHA256)])
@@ -251,7 +261,8 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
 		require.NoError(t, err)
 		files, _ := contained(lists[0])
-		assert.Empty(t, files, "the default skips still apply and the extra one removes the rest")
+		require.Len(t, files, 1, "the extra skip removes the tool in /usr/local")
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
 	})
 
 	t.Run("skip gobinary", func(t *testing.T) {
@@ -262,6 +273,97 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		require.NoError(t, err)
 		files, _ := contained(lists[0])
 		assert.Empty(t, files)
+	})
+}
+
+// TestExtractArtifactsOwnedFiles checks what the artifact scan leaves out
+// by default: the files the package manager installed, wherever they are,
+// in an image that records them, and the system directories in one that
+// does not.
+func TestExtractArtifactsOwnedFiles(t *testing.T) {
+	t.Parallel()
+
+	exe, _ := testbin.Build(t)
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	bin := string(data)
+
+	// The package owns a file in /usr/bin, one in /opt, and one it ships
+	// under /bin, which the image links to /usr/bin.
+	const db = `P:tools
+V:1.0-r0
+A:x86_64
+F:usr/bin
+R:owned
+F:opt/tools
+R:owned
+F:bin
+R:linked
+`
+	host := startRegistry(t)
+	managed, _ := pushImage(t, host, "test/managed:v1",
+		dir("lib"), dir("lib/apk"), dir("lib/apk/db"),
+		file("lib/apk/db/installed", db),
+		dir("etc"), file("etc/os-release", alpineOSRelease),
+		dir("usr"), dir("usr/bin"), symlink("bin", "usr/bin"),
+		file("usr/bin/owned", bin),
+		file("usr/bin/linked", bin),
+		file("usr/bin/added", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/owned", bin),
+		file("opt/tools/added", bin),
+	)
+	unmanaged, _ := pushImage(t, host, "test/unmanaged:v1",
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/added", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/added", bin),
+	)
+
+	artifacts := func(t *testing.T, u *Unpacker, refStr string) []string {
+		t.Helper()
+		u.Options.Networking = api.NetworkDisabled
+		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.NoError(t, err)
+		require.Len(t, lists, 1)
+		var names []string
+		for _, n := range lists[0].GetNodes() {
+			if n.GetType() == sbom.Node_FILE {
+				names = append(names, n.GetName())
+			}
+		}
+		return names
+	}
+
+	t.Run("managed", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t,
+			[]string{"opt/tools/added", "usr/bin/added"},
+			artifacts(t, NewUnpacker(), managed),
+			"only what no package owns, system directories included",
+		)
+	})
+
+	t.Run("managed scanning everything", func(t *testing.T) {
+		t.Parallel()
+		u := NewUnpacker()
+		u.Options.ScanSystemDirs = true
+		assert.ElementsMatch(t,
+			[]string{
+				"opt/tools/added", "opt/tools/owned",
+				"usr/bin/added", "usr/bin/linked", "usr/bin/owned",
+			},
+			artifacts(t, u, managed),
+		)
+	})
+
+	t.Run("unmanaged", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"opt/tools/added"},
+			artifacts(t, NewUnpacker(), unmanaged),
+			"without a package database the system directories are skipped",
+		)
 	})
 }
 

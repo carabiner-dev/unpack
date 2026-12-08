@@ -60,6 +60,14 @@ type Options struct {
 	// whole systems.
 	Skip []string
 
+	// SkipFiles names files the scan leaves out, as exact paths relative
+	// to the source root ("usr/bin/ls"); unlike Skip they are not
+	// patterns. A parent whose data is a whole system sets it to the files
+	// the system's package manager installed, which the system
+	// decomposers inventory. Paths named explicitly are probed regardless,
+	// as with Skip.
+	SkipFiles map[string]struct{}
+
 	// Networking controls how much network access decomposers are allowed
 	// when enriching what they read from the artifact.
 	Networking api.NetworkLevel
@@ -254,7 +262,7 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 
 	paths := src.Paths()
 	if paths == nil {
-		if paths, err = regularFiles(fsys, skipMatcher(u.Options.Skip)); err != nil {
+		if paths, err = regularFiles(fsys, skipMatcher(u.Options.Skip), u.Options.SkipFiles); err != nil {
 			return nil, fmt.Errorf("listing artifact source: %w", err)
 		}
 	}
@@ -424,10 +432,10 @@ func skipMatcher(patterns []string) gitignore.Matcher {
 }
 
 // regularFiles lists every regular file in fsys, in lexical order, leaving
-// out what skip matches: a matching directory is pruned without being
-// entered. Symlinks are not followed: a link to an artifact is not the
-// artifact.
-func regularFiles(fsys fs.FS, skip gitignore.Matcher) ([]string, error) {
+// out the paths in skipFiles and what skip matches: a matching directory is
+// pruned without being entered. Symlinks are not followed: a link to an
+// artifact is not the artifact.
+func regularFiles(fsys fs.FS, skip gitignore.Matcher, skipFiles map[string]struct{}) ([]string, error) {
 	var paths []string
 	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -440,6 +448,9 @@ func regularFiles(fsys fs.FS, skip gitignore.Matcher) ([]string, error) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		if _, skipped := skipFiles[path]; skipped {
 			return nil
 		}
 		if d.Type().IsRegular() {

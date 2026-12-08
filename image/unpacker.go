@@ -72,13 +72,17 @@ type Options struct {
 
 	// ArtifactSkip adds paths the artifact scan leaves out, as
 	// gitignore-style patterns relative to the image root ("/opt/vendor/",
-	// "*.so"), on top of the system directories skipped by default (see
-	// artifact.DefaultSystemSkips).
+	// "*.so"), on top of what it leaves out by default (see
+	// ScanSystemDirs).
 	ArtifactSkip []string
 
-	// ScanSystemDirs drops the default skip list, so the artifact scan
-	// also covers the distribution's own directories (/usr/bin, /usr/lib,
-	// ...). ArtifactSkip still applies.
+	// ScanSystemDirs makes the artifact scan cover everything in the
+	// image. By default the scan leaves out what belongs to the
+	// distribution, which the system packages inventory: in an image whose
+	// package manager records the files it installed, those files,
+	// wherever they are; in any other image, the system directories
+	// (/usr/bin, /usr/lib, ..., see artifact.DefaultSystemSkips).
+	// ArtifactSkip still applies.
 	ScanSystemDirs bool
 
 	// Networking is the network access level handed to the artifact
@@ -351,7 +355,11 @@ func (u *Unpacker) extractImage(ctx context.Context, refStr string, nref name.Re
 	if err != nil {
 		return nil, err
 	}
-	artifactLists, err := u.extractArtifacts(ctx, fsys)
+	owned, err := u.ownedFiles(ctx, fsys)
+	if err != nil {
+		return nil, err
+	}
+	artifactLists, err := u.extractArtifacts(ctx, fsys, owned)
 	if err != nil {
 		return nil, err
 	}
@@ -433,11 +441,56 @@ func (u *Unpacker) extractSystemPackages(ctx context.Context, fsys fs.FS) ([]*ap
 	return lists, nil
 }
 
+// ownedFiles returns the files the image's package manager installed, as
+// paths relative to the image root, for the artifact scan to leave out. A
+// database records a path as the package ships it, which on a system that
+// links directories together (/bin to /usr/bin, say) is not where the file
+// is in the squashed filesystem, so the directory of each path is resolved
+// through the image's symlinks. The set is empty when the image has no
+// package manager or its database records no files, and nil when the scan
+// has no use for it.
+func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (map[string]struct{}, error) {
+	if u.Options.SkipArtifacts || u.Options.ScanSystemDirs {
+		return nil, nil
+	}
+	subject := &system.Filesystem{FS: fsys}
+	unpacker, err := api.UnpackerFor(subject)
+	if err != nil {
+		return nil, fmt.Errorf("locating system unpacker: %w", err)
+	}
+	su, ok := unpacker.(*system.Unpacker)
+	if !ok {
+		return nil, nil
+	}
+	paths, err := su.OwnedFiles(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("listing the files of system packages: %w", err)
+	}
+
+	tfs, _ := fsys.(*tarFS) //nolint:errcheck // any other filesystem is taken as it is
+	owned := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		rel := path.Clean(strings.TrimPrefix(p, "/"))
+		if rel == "." || !fs.ValidPath(rel) {
+			continue
+		}
+		if tfs != nil {
+			if dir, err := tfs.resolve(path.Dir(rel), maxLinkDepth); err == nil {
+				rel = path.Join(dir, path.Base(rel))
+			}
+		}
+		owned[rel] = struct{}{}
+	}
+	return owned, nil
+}
+
 // extractArtifacts routes the squashed filesystem to the artifact unpacker
 // through the registry. The unpacker runs with its own defaults for images,
 // adjusted by the options: the master switch, the per-decomposer overrides,
-// the skip list and the networking level.
-func (u *Unpacker) extractArtifacts(ctx context.Context, fsys fs.FS) ([]*api.Extraction, error) {
+// the skip list and the networking level. When the package manager says
+// which files it installed (owned is not empty), the scan leaves those out
+// and covers the rest of the image, the system directories included.
+func (u *Unpacker) extractArtifacts(ctx context.Context, fsys fs.FS, owned map[string]struct{}) ([]*api.Extraction, error) {
 	if u.Options.SkipArtifacts {
 		return nil, nil
 	}
@@ -449,9 +502,10 @@ func (u *Unpacker) extractArtifacts(ctx context.Context, fsys fs.FS) ([]*api.Ext
 	if au, ok := unpacker.(*artifact.Unpacker); ok {
 		opts := au.DefaultsFor(SubjectType)
 		maps.Copy(opts.Decomposers, u.Options.ArtifactDecomposers)
-		if u.Options.ScanSystemDirs {
+		if u.Options.ScanSystemDirs || len(owned) > 0 {
 			opts.Skip = nil
 		}
+		opts.SkipFiles = owned
 		opts.Skip = append(opts.Skip, u.Options.ArtifactSkip...)
 		opts.Networking = u.Options.Networking
 		au.Options = opts

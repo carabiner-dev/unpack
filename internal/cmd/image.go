@@ -84,12 +84,14 @@ extracts the operating system packages installed in it (apk, dpkg and rpm
 databases, including distroless images). It also scans the filesystem for
 artifacts that carry their own dependency data, such as Go executables, and
 adds each one with the packages built into it. The scan leaves out the
-distribution's own directories (/usr/bin, /usr/lib, /etc, ...), whose
-contents belong to the installed packages, and looks where applications are
-installed: /app, /opt, /usr/local, /home, the root. Use --no-artifacts to
-skip the scan, --skip-artifact to leave out one kind of artifact,
---skip-path to leave out more paths, and --scan-system-dirs to scan
-everything.
+files the package manager installed, which belong to the installed packages,
+and looks at everything else, wherever it is. In an image whose package
+manager does not say which files it installed, or that has none, it leaves
+out the distribution's own directories instead (/usr/bin, /usr/lib, /etc,
+...) and looks where applications are installed: /app, /opt, /usr/local,
+/home, the root. Use --no-artifacts to skip the scan, --skip-artifact to
+leave out one kind of artifact, --skip-path to leave out more paths, and
+--scan-system-dirs to scan everything.
 
 For a single-arch image the result is the image at the top with its packages
 and artifacts as descendants. For a multi-arch image, the index sits at the

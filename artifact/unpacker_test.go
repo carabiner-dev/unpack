@@ -609,3 +609,21 @@ func TestExtractionsGoBinary(t *testing.T) {
 	require.Equal(t, []api.GenerationContext{api.ContextAnalyzed}, extractions[0].Contexts)
 	require.Len(t, extractions[0].NodeList.GetRootElements(), 1)
 }
+
+// TestExtractSkipFiles checks that the scan leaves out the files named in
+// SkipFiles, and still probes one named explicitly.
+func TestExtractSkipFiles(t *testing.T) {
+	t.Parallel()
+	u := newTestUnpacker(&fakeDecomposer{name: "fake", magic: "GOBIN "})
+	u.Options.SkipFiles = map[string]struct{}{"bin/tool": {}}
+
+	lists, err := u.Extract(t.Context(), &Filesystem{FS: testFS()})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	assert.Equal(t, "lib/plugin.so", lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetName())
+
+	lists, err = u.Extract(t.Context(), &Filesystem{FS: testFS(), Only: []string{"bin/tool"}})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	assert.Equal(t, "bin/tool", lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetName())
+}
