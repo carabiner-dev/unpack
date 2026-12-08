@@ -119,17 +119,25 @@ var DefaultOptions = Options{
 }
 
 // DefaultSystemSkips are the paths left out when scanning a whole system,
-// such as a container image or a system root. They hold the distribution's
-// own binaries and libraries, which belong to the installed packages the
-// system decomposers inventory, and directories that never hold an
-// application's executables. Skipping them keeps the scan to the places
-// an application is installed in (/app, /opt, /usr/local, /home, the root)
-// and keeps system components from being reported as artifacts.
+// such as a container image or a system root, with nothing to say which of
+// its files the distribution's packages installed. They hold the
+// distribution's own binaries and libraries, which belong to the installed
+// packages the system decomposers inventory, and directories that never
+// hold an application's executables. Skipping them keeps system components
+// from being reported as artifacts.
+//
+// The list is kept to the directories where a distribution's files are
+// the rule. Others it also installs into are scanned, because applications
+// are put there too: /usr/src (/usr/src/app, the working directory of many
+// language images), /usr/share (/usr/share/<product>, where Java
+// applications are unpacked), /usr/libexec (plugins) and /var (/var/task,
+// /var/www, /var/lib/<product>), next to /app, /opt, /usr/local, /home and
+// the root.
 var DefaultSystemSkips = []string{
 	"/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/",
 	"/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/lib32/", "/usr/lib64/", "/usr/libx32/",
-	"/usr/libexec/", "/usr/share/", "/usr/include/", "/usr/src/",
-	"/etc/", "/var/", "/boot/", "/dev/", "/proc/", "/sys/", "/run/",
+	"/usr/include/",
+	"/etc/", "/boot/", "/dev/", "/proc/", "/sys/", "/run/",
 }
 
 // systemRootParents are the parent subject types whose data is a whole

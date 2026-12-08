@@ -108,10 +108,14 @@ where the file is.
 Where the distribution's package manager records no file lists, or there
 is none, and inside a system root, the unpacker also skips the
 distribution's own directories (`artifact.DefaultSystemSkips`: `/bin`,
-`/usr/bin`, `/usr/lib`, `/usr/share`, `/etc`, `/var`, `/proc`, ...) and
-covers where applications are installed: `/app`, `/opt`, `/usr/local`,
-`/home`, the root, and anything else. The files pip and Composer installed
-are still left out.
+`/sbin`, `/lib*`, `/usr/bin`, `/usr/sbin`, `/usr/lib*`, `/usr/include`,
+`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`) and covers where
+applications are installed: `/app`, `/opt`, `/usr/local`, `/home`, the
+root, and anything else. That includes directories a distribution
+installs into as well, because applications are put there too:
+`/usr/src` (`/usr/src/app`), `/usr/share` (`/usr/share/<product>`),
+`/usr/libexec` and `/var` (`/var/task`, `/var/www`). The files pip and
+Composer installed are still left out.
 
 `--skip-path` narrows the scan further with gitignore-style patterns and
 `--scan-system-dirs` opens it up to everything, the packages' files

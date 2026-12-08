@@ -424,6 +424,23 @@ func TestSkip(t *testing.T) {
 		assert.ElementsMatch(t, []string{"app/tool", "app/vendor/helper", "opt/svc/bin/svc", "usr/local/bin/local", "lib.so"}, got)
 	})
 
+	t.Run("system defaults keep where applications are put", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{
+			"usr/src/app/server", "usr/share/product/bin/run", "usr/libexec/plugins/plugin",
+			"var/task/handler", "var/lib/product/tool",
+		}
+		apps := fstest.MapFS{
+			"usr/sbin/daemon": {Data: []byte("GOBIN example.com/daemon")},
+			"etc/tool":        {Data: []byte("GOBIN example.com/etc")},
+		}
+		for _, p := range paths {
+			apps[p] = &fstest.MapFile{Data: []byte("GOBIN example.com/app")}
+		}
+		got := found(t, Options{Skip: DefaultSystemSkips}, &Filesystem{FS: apps})
+		assert.ElementsMatch(t, paths, got)
+	})
+
 	t.Run("explicit paths are probed regardless", func(t *testing.T) {
 		t.Parallel()
 		got := found(t, Options{Skip: []string{"/usr/"}}, &Filesystem{FS: fsys, Only: []string{"usr/bin/systool"}})

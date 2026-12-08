@@ -125,8 +125,10 @@ test fixtures. The same switches apply: `--skip-artifact jar`
 on either command, `--no-artifacts` on `unpack image`, and the
 `ArtifactDecomposers` map on the image unpacker. What the scan leaves out
 by default (the files of installed packages, or the system directories)
-applies too, so the jars of a distribution's own packages under
-`/usr/share/java` are left to the system decomposers.
+applies too, so the jars a distribution's packages installed under
+`/usr/share/java` are left to the system decomposers. Where the package
+manager does not list its files, `/usr/share` is scanned and those jars
+are reported with the application's.
 
 ## Limits
 
