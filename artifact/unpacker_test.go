@@ -442,6 +442,22 @@ func TestSkip(t *testing.T) {
 		assert.ElementsMatch(t, paths, got)
 	})
 
+	t.Run("system defaults on a windows image", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{"Files/pause.exe", "Files/Program Files/app/app.exe", "Files/app/tool.exe"}
+		windows := fstest.MapFS{
+			"Files/Windows/System32/cmd.exe":           {Data: []byte("GOBIN example.com/cmd")},
+			"Files/Windows/SysWOW64/cmd.exe":           {Data: []byte("GOBIN example.com/cmd")},
+			"UtilityVM/Files/Windows/System32/cmd.exe": {Data: []byte("GOBIN example.com/cmd")},
+			"UtilityVM/Files/EFI/boot.efi":             {Data: []byte("GOBIN example.com/efi")},
+		}
+		for _, p := range paths {
+			windows[p] = &fstest.MapFile{Data: []byte("GOBIN example.com/app")}
+		}
+		got := found(t, Options{Skip: DefaultSystemSkips}, &Filesystem{FS: windows})
+		assert.ElementsMatch(t, paths, got)
+	})
+
 	t.Run("explicit paths are probed regardless", func(t *testing.T) {
 		t.Parallel()
 		got := found(t, Options{Skip: []string{"/usr/"}}, &Filesystem{FS: fsys, Only: []string{"usr/bin/systool"}})

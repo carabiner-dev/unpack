@@ -143,11 +143,17 @@ var DefaultOptions = Options{
 // applications are unpacked), /usr/libexec (plugins) and /var (/var/task,
 // /var/www, /var/lib/<product>), next to /app, /opt, /usr/local, /home and
 // the root.
+//
+// A Windows image has no package manager to ask. Its layers hold the
+// volume under Files and the files of the virtual machine it may be run in
+// under UtilityVM, so the system is Files/Windows and all of UtilityVM;
+// the rest of the volume (Files/Program Files, Files/app, ...) is scanned.
 var DefaultSystemSkips = []string{
 	"/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/",
 	"/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/lib32/", "/usr/lib64/", "/usr/libx32/",
 	"/usr/include/",
 	"/etc/", "/boot/", "/dev/", "/proc/", "/sys/", "/run/",
+	"/Files/Windows/", "/UtilityVM/",
 }
 
 // systemRootParents are the parent subject types whose data is a whole
