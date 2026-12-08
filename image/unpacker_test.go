@@ -67,12 +67,21 @@ func pushTestImage(t *testing.T, registryHost string, extra ...tarEntrySpec) (st
 		dir("etc"),
 		file("etc/os-release", alpineOSRelease),
 	}, extra...)
+	return pushImage(t, registryHost, "test/minialpine:v1", entries...)
+}
+
+// pushImage builds a single-arch image out of the entries and pushes it to
+// the test registry under the given repository and tag, returning its
+// reference and digest.
+func pushImage(t *testing.T, registryHost, repoTag string, entries ...tarEntrySpec) (string, v1.Hash) {
+	t.Helper()
+
 	layer := makeLayer(t, entries...)
 	img := makeImage(t, layer)
 	img, err := mutate.ConfigFile(img, &v1.ConfigFile{Architecture: "amd64", OS: "linux"})
 	require.NoError(t, err)
 
-	refStr := registryHost + "/test/minialpine:v1"
+	refStr := registryHost + "/" + repoTag
 	ref, err := name.ParseReference(refStr)
 	require.NoError(t, err)
 	require.NoError(t, remote.Write(ref, img))
@@ -162,7 +171,7 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		dir("usr"), dir("usr/local"), dir("usr/local/bin"),
 		file("usr/local/bin/tool", string(bin)),
 		file("usr/local/bin/script", "#!/bin/sh\necho hi\n"),
-		// A copy in a system directory, skipped by default.
+		// A copy in a system directory that no package owns.
 		dir("usr/bin"), file("usr/bin/systool", string(bin)),
 	)
 
@@ -193,8 +202,9 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		nl := lists[0]
 
 		files, pkgs := contained(nl)
-		require.Len(t, files, 1, "the script is not an artifact and /usr/bin is skipped by default")
-		tool := files[0]
+		require.Len(t, files, 2, "the script is not an artifact; no package owns the copy in /usr/bin")
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
+		tool := files[1]
 		assert.Equal(t, "usr/local/bin/tool", tool.GetName())
 		sum := sha256.Sum256(bin)
 		assert.Equal(t, hex.EncodeToString(sum[:]), tool.GetHashes()[int32(sbom.HashAlgorithm_SHA256)])
@@ -251,17 +261,180 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
 		require.NoError(t, err)
 		files, _ := contained(lists[0])
-		assert.Empty(t, files, "the default skips still apply and the extra one removes the rest")
+		require.Len(t, files, 1, "the extra skip removes the tool in /usr/local")
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
 	})
 
 	t.Run("skip gobinary", func(t *testing.T) {
 		t.Parallel()
 		u := NewUnpacker()
 		u.Options.ArtifactDecomposers = map[string]bool{"gobinary": false}
+		u.Options.SkipUnclaimed = true
 		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
 		require.NoError(t, err)
 		files, _ := contained(lists[0])
 		assert.Empty(t, files)
+	})
+
+	t.Run("unclaimed executables", func(t *testing.T) {
+		t.Parallel()
+		// With nothing to read the executables, they are recorded as
+		// files and nothing more.
+		u := NewUnpacker()
+		u.Options.ArtifactDecomposers = map[string]bool{"gobinary": false}
+		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.NoError(t, err)
+		nl := lists[0]
+		files, _ := contained(nl)
+		require.Len(t, files, 2, "the script is not an executable")
+		for _, f := range files {
+			assert.Len(t, f.GetHashes(), 3)
+			assert.Nil(t, nl.GetEdgeByType(f.GetId(), sbom.Edge_generatedFrom))
+		}
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
+		assert.Equal(t, "usr/local/bin/tool", files[1].GetName())
+	})
+}
+
+// TestExtractArtifactsOwnedFiles checks what the artifact scan leaves out
+// by default: the files the package manager installed, wherever they are,
+// in an image that records them, and the system directories in one that
+// does not.
+func TestExtractArtifactsOwnedFiles(t *testing.T) {
+	t.Parallel()
+
+	exe, _ := testbin.Build(t)
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	bin := string(data)
+
+	// The package owns a file in /usr/bin, one in /opt, and one it ships
+	// under /bin, which the image links to /usr/bin.
+	const db = `P:tools
+V:1.0-r0
+A:x86_64
+F:usr/bin
+R:owned
+F:opt/tools
+R:owned
+F:bin
+R:linked
+`
+	host := startRegistry(t)
+	managed, _ := pushImage(t, host, "test/managed:v1",
+		dir("lib"), dir("lib/apk"), dir("lib/apk/db"),
+		file("lib/apk/db/installed", db),
+		dir("etc"), file("etc/os-release", alpineOSRelease),
+		dir("usr"), dir("usr/bin"), symlink("bin", "usr/bin"),
+		file("usr/bin/owned", bin),
+		file("usr/bin/linked", bin),
+		file("usr/bin/added", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/owned", bin),
+		file("opt/tools/added", bin),
+	)
+	unmanaged, _ := pushImage(t, host, "test/unmanaged:v1",
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/added", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/added", bin),
+	)
+	// No distribution package manager, but pip installed an executable
+	// and Composer a package that carries one.
+	const sitePackages = "usr/local/lib/python3.12/site-packages"
+	language, _ := pushImage(t, host, "test/language:v1",
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/added", bin),
+		dir("usr/local"), dir("usr/local/bin"),
+		file("usr/local/bin/piptool", bin),
+		file("usr/local/bin/added", bin),
+		dir("usr/local/lib"), dir("usr/local/lib/python3.12"), dir(sitePackages),
+		dir(sitePackages+"/piptool-1.0.dist-info"),
+		file(sitePackages+"/piptool-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: piptool\nVersion: 1.0\n"),
+		file(sitePackages+"/piptool-1.0.dist-info/RECORD", "../../../bin/piptool,,\n"),
+		dir("app"), dir("app/vendor"), dir("app/vendor/composer"),
+		file("app/vendor/composer/installed.json",
+			`{"packages": [{"name": "acme/tool", "version": "1.0.0", "install-path": "../acme/tool"}]}`),
+		dir("app/vendor/acme"), dir("app/vendor/acme/tool"), dir("app/vendor/acme/tool/bin"),
+		file("app/vendor/acme/tool/bin/tool", bin),
+	)
+
+	// dpkg names two packages and has the file list of one: what the
+	// other installed cannot be told from what the image added.
+	partial, _ := pushImage(t, host, "test/partial:v1",
+		dir("var"), dir("var/lib"), dir("var/lib/dpkg"), dir("var/lib/dpkg/status.d"),
+		file("var/lib/dpkg/status.d/tool", "Package: tool\nVersion: 1.0\nArchitecture: all\n"),
+		file("var/lib/dpkg/status.d/tool.md5sums", "bbc8c6a09a87423a4a4cb43c1c9a9d49  opt/tools/owned\n"),
+		file("var/lib/dpkg/status.d/coreutils", "Package: coreutils\nVersion: 9.1\nArchitecture: amd64\n"),
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/cat", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/owned", bin),
+		file("opt/tools/added", bin),
+	)
+
+	artifacts := func(t *testing.T, u *Unpacker, refStr string) []string {
+		t.Helper()
+		u.Options.Networking = api.NetworkDisabled
+		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.NoError(t, err)
+		require.Len(t, lists, 1)
+		var names []string
+		for _, n := range lists[0].GetNodes() {
+			if n.GetType() == sbom.Node_FILE {
+				names = append(names, n.GetName())
+			}
+		}
+		return names
+	}
+
+	t.Run("managed", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t,
+			[]string{"opt/tools/added", "usr/bin/added"},
+			artifacts(t, NewUnpacker(), managed),
+			"only what no package owns, system directories included",
+		)
+	})
+
+	t.Run("managed scanning everything", func(t *testing.T) {
+		t.Parallel()
+		u := NewUnpacker()
+		u.Options.ScanSystemDirs = true
+		assert.ElementsMatch(t,
+			[]string{
+				"opt/tools/added", "opt/tools/owned",
+				"usr/bin/added", "usr/bin/linked", "usr/bin/owned",
+			},
+			artifacts(t, u, managed),
+		)
+	})
+
+	t.Run("partial file lists", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"opt/tools/added"},
+			artifacts(t, NewUnpacker(), partial),
+			"the listed file is left out, and so are the system directories",
+		)
+	})
+
+	t.Run("language packages only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"usr/local/bin/added"},
+			artifacts(t, NewUnpacker(), language),
+			"what pip and Composer installed is left out, and so are the system directories",
+		)
+	})
+
+	t.Run("unmanaged", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"opt/tools/added"},
+			artifacts(t, NewUnpacker(), unmanaged),
+			"without a package database the system directories are skipped",
+		)
 	})
 }
 

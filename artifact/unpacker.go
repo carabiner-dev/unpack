@@ -23,6 +23,7 @@ import (
 
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/artifact/gobinary"
+	"github.com/carabiner-dev/unpack/artifact/internal/executable"
 	"github.com/carabiner-dev/unpack/artifact/jar"
 	"github.com/carabiner-dev/unpack/artifact/rustbinary"
 )
@@ -60,6 +61,14 @@ type Options struct {
 	// whole systems.
 	Skip []string
 
+	// SkipFiles names files the scan leaves out, as exact paths relative
+	// to the source root ("usr/bin/ls"); unlike Skip they are not
+	// patterns. A parent whose data is a whole system sets it to the files
+	// the system's package manager installed, which the system
+	// decomposers inventory. Paths named explicitly are probed regardless,
+	// as with Skip.
+	SkipFiles map[string]struct{}
+
 	// Networking controls how much network access decomposers are allowed
 	// when enriching what they read from the artifact.
 	Networking api.NetworkLevel
@@ -67,6 +76,15 @@ type Options struct {
 	// IncludeBuild includes the dependencies that built an artifact, when
 	// the artifact records them, related through buildDependency edges.
 	IncludeBuild bool
+
+	// RecordUnclaimed records a program (an ELF, PE or Mach-O executable;
+	// not a shared library or an object file) that no decomposer claims:
+	// one the scan can say nothing about but that it is there. It is
+	// returned as a list holding its file node alone, with its path and
+	// hashes and no package graph below it. Off by default; DefaultsFor switches it on
+	// under parents that are whole systems, where such a file is software
+	// no package accounts for.
+	RecordUnclaimed bool
 
 	// Concurrency is how many files are probed at once.
 	Concurrency int
@@ -111,17 +129,31 @@ var DefaultOptions = Options{
 }
 
 // DefaultSystemSkips are the paths left out when scanning a whole system,
-// such as a container image or a system root. They hold the distribution's
-// own binaries and libraries, which belong to the installed packages the
-// system decomposers inventory, and directories that never hold an
-// application's executables. Skipping them keeps the scan to the places
-// an application is installed in (/app, /opt, /usr/local, /home, the root)
-// and keeps system components from being reported as artifacts.
+// such as a container image or a system root, with nothing to say which of
+// its files the distribution's packages installed. They hold the
+// distribution's own binaries and libraries, which belong to the installed
+// packages the system decomposers inventory, and directories that never
+// hold an application's executables. Skipping them keeps system components
+// from being reported as artifacts.
+//
+// The list is kept to the directories where a distribution's files are
+// the rule. Others it also installs into are scanned, because applications
+// are put there too: /usr/src (/usr/src/app, the working directory of many
+// language images), /usr/share (/usr/share/<product>, where Java
+// applications are unpacked), /usr/libexec (plugins) and /var (/var/task,
+// /var/www, /var/lib/<product>), next to /app, /opt, /usr/local, /home and
+// the root.
+//
+// A Windows image has no package manager to ask. Its layers hold the
+// volume under Files and the files of the virtual machine it may be run in
+// under UtilityVM, so the system is Files/Windows and all of UtilityVM;
+// the rest of the volume (Files/Program Files, Files/app, ...) is scanned.
 var DefaultSystemSkips = []string{
 	"/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/",
 	"/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/lib32/", "/usr/lib64/", "/usr/libx32/",
-	"/usr/libexec/", "/usr/share/", "/usr/include/", "/usr/src/",
-	"/etc/", "/var/", "/boot/", "/dev/", "/proc/", "/sys/", "/run/",
+	"/usr/include/",
+	"/etc/", "/boot/", "/dev/", "/proc/", "/sys/", "/run/",
+	"/Files/Windows/", "/UtilityVM/",
 }
 
 // systemRootParents are the parent subject types whose data is a whole
@@ -153,7 +185,7 @@ type Unpacker struct {
 // parent subject of the given type, such as "image": DefaultOptions with each
 // registered decomposer switched on or off according to its own defaults,
 // and, under a parent that is a whole system, DefaultSystemSkips as the
-// skip list. Decomposers that implement api.SubjectDefaults run only under
+// skip list and RecordUnclaimed on. Decomposers that implement api.SubjectDefaults run only under
 // the parents they list; the rest run everywhere. Parents call this, adjust
 // the result to what their caller asked for, and set it as the unpacker's
 // Options.
@@ -162,6 +194,7 @@ func (u *Unpacker) DefaultsFor(parentSubjectType string) Options {
 	opts.Algorithms = slices.Clone(opts.Algorithms)
 	if slices.Contains(systemRootParents, parentSubjectType) {
 		opts.Skip = slices.Clone(DefaultSystemSkips)
+		opts.RecordUnclaimed = true
 	}
 	opts.Decomposers = make(map[string]bool, len(u.decomposers))
 	for name, d := range u.decomposers {
@@ -238,7 +271,7 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 	}
 
 	decomposers := u.active()
-	if len(decomposers) == 0 {
+	if len(decomposers) == 0 && (!u.Options.Enabled || !u.Options.RecordUnclaimed) {
 		return nil, nil
 	}
 
@@ -254,7 +287,7 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 
 	paths := src.Paths()
 	if paths == nil {
-		if paths, err = regularFiles(fsys, skipMatcher(u.Options.Skip)); err != nil {
+		if paths, err = regularFiles(fsys, skipMatcher(u.Options.Skip), u.Options.SkipFiles); err != nil {
 			return nil, fmt.Errorf("listing artifact source: %w", err)
 		}
 	}
@@ -293,7 +326,8 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 
 // probe runs the decomposers over one file. The first decomposer to claim
 // the file wins; its graph is returned rooted at a node for the file, with
-// the context that decomposer reads in.
+// the context that decomposer reads in. A program none of them claims is
+// returned as its file node alone when the options record those.
 // The built-in decomposers take a context. They cannot say so themselves:
 // this package imports theirs.
 var (
@@ -333,7 +367,8 @@ func (u *Unpacker) probe(
 			candidates = append(candidates, d)
 		}
 	}
-	if len(candidates) == 0 {
+	unclaimed := u.Options.RecordUnclaimed && executable.Magic(header)
+	if len(candidates) == 0 && !unclaimed {
 		return nil, nil
 	}
 
@@ -358,7 +393,17 @@ func (u *Unpacker) probe(
 		extraction.AddContextOf(d)
 		return extraction, nil
 	}
-	return nil, nil
+	if !unclaimed || !executable.Program(ra) {
+		return nil, nil
+	}
+
+	// Nothing says what the executable is made of. That it is there, and
+	// what it hashes to, is found by taking the subject apart.
+	file, err := wrapInFile(nil, path, ra, info.Size(), algos)
+	if err != nil {
+		return nil, err
+	}
+	return api.NewExtraction(file, api.ContextAnalyzed), nil
 }
 
 // readerAt returns random access to an open file. Files that support it
@@ -379,7 +424,7 @@ func readerAt(f fs.File, header []byte, size int64) (io.ReaderAt, error) {
 // wrapInFile builds the list returned for one artifact: a file node carrying
 // the path of the artifact and its hashes in algos, which hashAlgorithms
 // must know, as the root, with the decomposer's graph related to it as what
-// the file was generated from.
+// the file was generated from. A nil graph leaves the file node alone.
 func wrapInFile(
 	graph *sbom.NodeList, path string, ra io.ReaderAt, size int64, algos []intoto.HashAlgorithm,
 ) (*sbom.NodeList, error) {
@@ -402,6 +447,9 @@ func wrapInFile(
 	}
 	nl := sbom.NewNodeList()
 	nl.AddRootNode(file)
+	if graph == nil {
+		return nl, nil
+	}
 	if err := nl.RelateNodeListAtID(graph, file.GetId(), sbom.Edge_generatedFrom); err != nil {
 		return nil, fmt.Errorf("relating artifact graph to %q: %w", path, err)
 	}
@@ -424,10 +472,10 @@ func skipMatcher(patterns []string) gitignore.Matcher {
 }
 
 // regularFiles lists every regular file in fsys, in lexical order, leaving
-// out what skip matches: a matching directory is pruned without being
-// entered. Symlinks are not followed: a link to an artifact is not the
-// artifact.
-func regularFiles(fsys fs.FS, skip gitignore.Matcher) ([]string, error) {
+// out the paths in skipFiles and what skip matches: a matching directory is
+// pruned without being entered. Symlinks are not followed: a link to an
+// artifact is not the artifact.
+func regularFiles(fsys fs.FS, skip gitignore.Matcher, skipFiles map[string]struct{}) ([]string, error) {
 	var paths []string
 	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -440,6 +488,9 @@ func regularFiles(fsys fs.FS, skip gitignore.Matcher) ([]string, error) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		if _, skipped := skipFiles[path]; skipped {
 			return nil
 		}
 		if d.Type().IsRegular() {

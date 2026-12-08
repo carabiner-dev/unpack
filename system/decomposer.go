@@ -28,3 +28,43 @@ type SystemDecomposer interface {
 	// system, which is not an error.
 	ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, error)
 }
+
+// FileOwner is implemented by the system decomposers that read the database
+// of a system's package manager and can say which files it installed.
+type FileOwner interface {
+	// OwnedFiles returns the path of every file the installed packages
+	// own, in no particular order. Paths are absolute ("/usr/bin/ls") and
+	// spelled as the database records them: a path that crosses a symlink
+	// on the system, such as /bin on a merged-/usr distribution, is not
+	// resolved. Directories are left out. Returning (nil, nil) means the
+	// decomposer's database is not present, which is not an error; a
+	// database that records no file lists returns none either.
+	OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error)
+}
+
+// DistributionOwner is implemented by the FileOwner decomposers whose
+// package manager installs the distribution itself (dpkg, apk, rpm), as
+// opposed to the software of one language installed on top of it (pip,
+// Composer). Only the former can say that a file in a system directory
+// belongs to no package, and only when it knows the files of every package
+// it installed.
+type DistributionOwner interface {
+	FileOwner
+
+	// PackageFiles returns the files OwnedFiles does, saying also whether
+	// the database has the file list of every installed package. Returns
+	// (nil, nil) when the decomposer's database is not present.
+	PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error)
+}
+
+// PackageFilesExtractor is implemented by the DistributionOwner
+// decomposers that return the packages and their files from one read of
+// the database, for those whose database is costly to open, as rpm's is:
+// it is copied out of the filesystem first.
+type PackageFilesExtractor interface {
+	DistributionOwner
+
+	// ExtractWithPackageFiles returns what ExtractFromFS and PackageFiles
+	// return, both nil when the decomposer's database is not present.
+	ExtractWithPackageFiles(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, *api.PackageFiles, error)
+}

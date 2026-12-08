@@ -23,7 +23,7 @@ func Magic(header []byte) bool {
 		return false
 	}
 	switch string(header[:4]) {
-	case "\x7fELF",
+	case elfMagic,
 		"\xfe\xed\xfa\xce", "\xfe\xed\xfa\xcf", // Mach-O 32/64, big endian
 		"\xce\xfa\xed\xfe", "\xcf\xfa\xed\xfe": // Mach-O 32/64, little endian
 		return true
@@ -42,7 +42,7 @@ func Section(ra io.ReaderAt, name string) ([]byte, error) {
 		return nil, nil
 	}
 	switch {
-	case string(header) == "\x7fELF":
+	case string(header) == elfMagic:
 		f, err := elf.NewFile(ra)
 		if err != nil {
 			return nil, nil
@@ -77,6 +77,72 @@ func Section(ra io.ReaderAt, name string) ([]byte, error) {
 		return sectionData(name, s)
 	}
 	return nil, nil
+}
+
+// elfMagic opens every ELF file.
+const elfMagic = "\x7fELF"
+
+// peDLL is the PE file characteristic of a dynamic-link library
+// (IMAGE_FILE_DLL).
+const peDLL = 0x2000
+
+// Program reports whether the file is an executable that is run as a
+// program, as opposed to the other things its object format holds: shared
+// libraries, object files, core dumps. A file that is not an executable in
+// a format Magic knows, or is a malformed one, is not a program.
+//
+// An ELF program is an ET_EXEC file or a position-independent one, which
+// has the type of a shared library (ET_DYN) and is told from one by naming
+// an interpreter or carrying the PIE flag.
+func Program(ra io.ReaderAt) bool {
+	header := make([]byte, 4)
+	if _, err := ra.ReadAt(header, 0); err != nil {
+		return false
+	}
+	switch {
+	case string(header) == elfMagic:
+		f, err := elf.NewFile(ra)
+		if err != nil {
+			return false
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		if f.Type == elf.ET_EXEC {
+			return true
+		}
+		if f.Type != elf.ET_DYN {
+			return false
+		}
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_INTERP {
+				return true
+			}
+		}
+		flags, err := f.DynValue(elf.DT_FLAGS_1)
+		if err != nil {
+			return false
+		}
+		for _, v := range flags {
+			if v&uint64(elf.DF_1_PIE) != 0 {
+				return true
+			}
+		}
+		return false
+	case header[0] == 'M' && header[1] == 'Z':
+		f, err := pe.NewFile(ra)
+		if err != nil {
+			return false
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		return f.Characteristics&peDLL == 0
+	case Magic(header):
+		f, err := macho.NewFile(ra)
+		if err != nil {
+			return false
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		return f.Type == macho.TypeExec
+	}
+	return false
 }
 
 // sectionData reads a section's contents.

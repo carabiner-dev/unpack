@@ -153,3 +153,83 @@ Description: Basic TCP/IP networking system
 		assert.NotEmpty(t, f.GetHashes()[int32(sbom.HashAlgorithm_MD5)])
 	}
 }
+
+// TestOwnedFiles checks the paths the dpkg database owns in both layouts,
+// and that a filesystem without a database owns none.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+	d := New()
+
+	classic, err := d.OwnedFiles(classicFilesFS(), nil)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"/lib/x86_64-linux-gnu/libc-2.31.so",
+		"/usr/share/doc/libc6/copyright",
+	}, classic, "directories are not files")
+
+	distroless, err := d.OwnedFiles(fstest.MapFS{
+		"var/lib/dpkg/status.d/base-files": &fstest.MapFile{
+			Data: []byte("Package: base-files\nVersion: 11.1+deb11u7\nArchitecture: amd64\n"),
+		},
+		"var/lib/dpkg/status.d/base-files.md5sums": &fstest.MapFile{
+			Data: []byte("bbc8c6a09a87423a4a4cb43c1c9a9d49  etc/debian_version\n"),
+		},
+		// No md5sums beside it: the package owns nothing we can name.
+		"var/lib/dpkg/status.d/netbase": &fstest.MapFile{
+			Data: []byte("Package: netbase\nVersion: 6.3\nArchitecture: all\n"),
+		},
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/etc/debian_version"}, distroless)
+
+	none, err := d.OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}
+
+// TestPackageFilesComplete checks that the file lists are complete only
+// when every package in the database has one, in both layouts.
+func TestPackageFilesComplete(t *testing.T) {
+	t.Parallel()
+	d := New()
+
+	stanza := func(name string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte("Package: " + name + "\nVersion: 1.0\nArchitecture: all\n")}
+	}
+	sums := &fstest.MapFile{Data: []byte("bbc8c6a09a87423a4a4cb43c1c9a9d49  usr/bin/tool\n")}
+
+	for _, tc := range []struct {
+		name     string
+		source   fstest.MapFS
+		complete bool
+	}{
+		{"classic, every list", classicFilesFS(), true},
+		{"classic, a list missing", fstest.MapFS{
+			"var/lib/dpkg/status": classicFilesFS()["var/lib/dpkg/status"],
+		}, false},
+		{"distroless, every list", fstest.MapFS{
+			"var/lib/dpkg/status.d/tool":         stanza("tool"),
+			"var/lib/dpkg/status.d/tool.md5sums": sums,
+			// A list that is there and names nothing is still a list.
+			"var/lib/dpkg/status.d/meta":         stanza("meta"),
+			"var/lib/dpkg/status.d/meta.md5sums": &fstest.MapFile{},
+		}, true},
+		{"distroless, a list missing", fstest.MapFS{
+			"var/lib/dpkg/status.d/tool":         stanza("tool"),
+			"var/lib/dpkg/status.d/tool.md5sums": sums,
+			"var/lib/dpkg/status.d/coreutils":    stanza("coreutils"),
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			files, err := d.PackageFiles(tc.source, nil)
+			require.NoError(t, err)
+			require.NotNil(t, files)
+			assert.Equal(t, tc.complete, files.Complete)
+		})
+	}
+
+	none, err := d.PackageFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}

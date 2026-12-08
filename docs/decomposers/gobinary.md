@@ -91,17 +91,45 @@ source tree. A caller can always override the default:
 | `image.Unpacker` (library) | runs | `Options.SkipArtifacts`, or `Options.ArtifactDecomposers["gobinary"] = false` | `Options.ArtifactDecomposers["gobinary"] = true` |
 | `artifact.Unpacker` under another parent | per `DefaultsFor(parentType)` | `Options.Decomposers["gobinary"] = false` | `Options.Decomposers["gobinary"] = true` |
 
-### Which directories
+### Which files
 
-Inside an image or a system root the unpacker skips the distribution's
-own directories by default (`artifact.DefaultSystemSkips`: `/bin`,
-`/usr/bin`, `/usr/lib`, `/usr/share`, `/etc`, `/var`, `/proc`, ...).
-Executables there belong to installed packages, which the system
-decomposers inventory, and reporting a distro-shipped Go tool as an
-artifact with its own SBOM would double count it. The scan covers where
-applications are installed instead: `/app`, `/opt`, `/usr/local`,
-`/home`, the root, and anything else. `--skip-path` narrows it further
-with gitignore-style patterns and `--scan-system-dirs` opens it up.
+An executable that an installed package owns is inventoried by the system
+decomposers, and reporting a distro-shipped Go tool as an artifact with
+its own SBOM would double count it. So inside an image the unpacker leaves
+out, by default, every file a package manager installed: those the deb,
+apk and rpm databases list, those in the `RECORD` of a Python
+distribution, such as an executable pip put in `/usr/local/bin`, and what
+is in the directory of a Composer package. It probes the rest, wherever
+it is: a binary copied into `/usr/bin` is found, one a package installed
+in `/opt` is not. A path the database records through a linked directory,
+such as `/bin` on a distribution that links it to `/usr/bin`, is matched
+where the file is.
+
+Where the distribution's package manager lacks the file list of any of
+its packages (some images are trimmed down to a few), or there is none,
+and inside a system root, the unpacker also skips the
+distribution's own directories (`artifact.DefaultSystemSkips`: `/bin`,
+`/sbin`, `/lib*`, `/usr/bin`, `/usr/sbin`, `/usr/lib*`, `/usr/include`,
+`/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`) and covers where
+applications are installed: `/app`, `/opt`, `/usr/local`, `/home`, the
+root, and anything else. That includes directories a distribution
+installs into as well, because applications are put there too:
+`/usr/src` (`/usr/src/app`), `/usr/share` (`/usr/share/<product>`),
+`/usr/libexec` and `/var` (`/var/task`, `/var/www`). The files pip and
+Composer installed are still left out. In a Windows image, which has no
+package manager, the system is `Files/Windows` and `UtilityVM`, and the
+rest of the volume is scanned.
+
+`--skip-path` narrows the scan further with gitignore-style patterns and
+`--scan-system-dirs` opens it up to everything, the packages' files
+included.
+
+An executable the scan reaches that no decomposer claims (a C program, a
+Go binary built without module information, one whose decomposer was
+switched off) is still recorded inside an image: a file node with its
+path and hashes and no package graph below it. Shared libraries, object
+files, scripts and other files are not. `--no-unclaimed`, or `SkipUnclaimed` on the image unpacker,
+turns that off.
 `unpack artifact PATH` skips nothing: the user pointed at the path.
 
 ## Options

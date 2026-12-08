@@ -6,6 +6,7 @@ package composer
 import (
 	"os"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
@@ -46,4 +47,37 @@ func TestExtract(t *testing.T) {
 
 	_, err = New().Extract(&api.DecomposerOptions{})
 	require.Error(t, err)
+}
+
+// TestOwnedFiles checks the files the installed packages own: what is in
+// the directory installed.json names for each, or, as Composer 1 wrote
+// the file, in the package's name under the vendor directory.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+
+	paths, err := New().OwnedFiles(fstest.MapFS{
+		"app/vendor/composer/installed.json": &fstest.MapFile{Data: []byte(`{"packages": [
+			{"name": "acme/tool", "version": "1.0.0", "install-path": "../acme/tool"},
+			{"name": "acme/meta", "version": "1.0.0", "install-path": null}
+		]}`)},
+		"app/vendor/composer/autoload_real.php": &fstest.MapFile{Data: []byte("<?php")},
+		"app/vendor/acme/tool/bin/tool":         &fstest.MapFile{Data: []byte("bin")},
+		"app/vendor/acme/tool/src/Tool.php":     &fstest.MapFile{Data: []byte("<?php")},
+		"app/src/App.php":                       &fstest.MapFile{Data: []byte("<?php")},
+
+		"old/vendor/composer/installed.json": &fstest.MapFile{Data: []byte(`[
+			{"name": "acme/legacy", "version": "0.9.0"}
+		]`)},
+		"old/vendor/acme/legacy/Legacy.php": &fstest.MapFile{Data: []byte("<?php")},
+	}, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"/app/vendor/acme/tool/bin/tool",
+		"/app/vendor/acme/tool/src/Tool.php",
+		"/old/vendor/acme/legacy/Legacy.php",
+	}, paths, "the application's own files and Composer's bookkeeping are no package's")
+
+	none, err := New().OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	require.Empty(t, none)
 }

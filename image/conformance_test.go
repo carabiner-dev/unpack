@@ -13,6 +13,9 @@ import (
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite" // the driver rpm databases in SQLite are read with; a program links in its own
+
+	"github.com/carabiner-dev/unpack/system/rpm"
 )
 
 // The live tests pull real images pinned by digest, so every assertion is
@@ -26,6 +29,10 @@ const (
 	// gcr.io/distroless/static-debian12 at the time of pinning: 5 platforms,
 	// dpkg status.d databases, os-release behind a symlink.
 	liveDistrolessIndex = "gcr.io/distroless/static-debian12@sha256:9c346e4be81b5ca7ff31a0d89eaeade58b0f95cfd3baed1f36083ddb47ca3160"
+	// The linux/amd64 member of ubi9/ubi-micro at the time of pinning: RHEL
+	// 9.9, 20 packages in an rpm database kept in SQLite, /bin linked to
+	// /usr/bin.
+	liveUBI9MicroAmd64 = "registry.access.redhat.com/ubi9/ubi-micro@sha256:6e5529ed4ca394a3cfbed2ea2cff0615b69b401a4e5d66d71364ec380634db10"
 )
 
 // liveExtract runs the unpacker against a real registry, skipping the test
@@ -36,6 +43,9 @@ func liveExtract(t *testing.T, u *Unpacker, ref string) *sbom.NodeList {
 	forceTests := os.Getenv("UNPACK_FORCE_TESTS") != "" && runtime.GOOS == "linux"
 
 	lists, err := u.Extract(t.Context(), &Reference{Ref: ref})
+	// A missing driver is a failure of the build under test, not a
+	// network problem to skip on.
+	require.NotErrorIs(t, err, rpm.ErrNoSQLiteDriver)
 	if err != nil {
 		if forceTests {
 			t.Fatalf("extracting %s: %v", ref, err)
@@ -208,5 +218,35 @@ func TestLiveExtractDistroless(t *testing.T) {
 		}
 		assert.True(t, sawBaseFiles,
 			"platform %s misses base-files", archNode.GetDescription())
+	}
+}
+
+func TestLiveExtractRPMSQLite(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("skipping: conformance tests run external oracles (network, docker); drop -short to run them")
+	}
+
+	// A recent RPM distribution exercises the rpm decomposer on a database
+	// in SQLite, read once for the packages and the files they own.
+	nl := liveExtract(t, NewUnpacker(), liveUBI9MicroAmd64)
+
+	roots := nl.GetRootNodes()
+	require.Len(t, roots, 1)
+	edge := nl.GetEdgeByType(roots[0].GetId(), sbom.Edge_contains)
+	require.NotNil(t, edge)
+	assert.Len(t, edge.GetTo(), 20, "this ubi-micro digest ships exactly 20 packages")
+
+	bash := nl.GetNodesByName("bash")
+	require.Len(t, bash, 1)
+	purl := bash[0].GetIdentifiers()[int32(sbom.SoftwareIdentifierType_PURL)]
+	assert.True(t, strings.HasPrefix(purl, "pkg:rpm/rhel/bash@"), purl)
+	assert.Contains(t, purl, "distro=rhel-9.9")
+
+	// Every program in the image was installed by a package, bash and
+	// coreutils in /usr/bin among them, so the artifact scan, which
+	// covers the system directories here, records none.
+	for _, n := range nl.GetNodes() {
+		assert.NotEqual(t, sbom.Node_FILE, n.GetType(), "%s belongs to a package", n.GetName())
 	}
 }

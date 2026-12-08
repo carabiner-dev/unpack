@@ -3,15 +3,25 @@
 
 // Package rpm implements a SystemDecomposer that reads the installed-package
 // database used by RPM-based distributions (RHEL, Fedora, openSUSE, ...).
+//
+// Recent distributions (RHEL 9, Fedora 33 and later) keep the database in
+// SQLite, which is read through database/sql with the driver named
+// "sqlite". This package links none in: a program can only hold one driver
+// of that name, and which one is the program's to say. A program that is to
+// read those databases imports one, modernc.org/sqlite or
+// github.com/glebarez/go-sqlite, as the unpack command does; without one
+// such a database fails to read with ErrNoSQLiteDriver.
 package rpm
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,6 +45,18 @@ var rpmDBLocations = []string{
 	"usr/lib/sysimage/rpm/Packages.db",  // ndb
 	"usr/lib/sysimage/rpm/Packages",     // bdb
 }
+
+// sqliteDriver is the name of the database/sql driver SQLite databases are
+// opened with.
+const sqliteDriver = "sqlite"
+
+// ErrNoSQLiteDriver is returned for an RPM database in SQLite when the
+// program has no database/sql driver named "sqlite" linked in to read it
+// with. See the package documentation.
+var ErrNoSQLiteDriver = errors.New(
+	`rpm database is in SQLite and no database/sql driver named "sqlite" is linked in ` +
+		`(import modernc.org/sqlite or github.com/glebarez/go-sqlite)`,
+)
 
 // virtualPackages are entries in the RPM database that don't represent real
 // software and are filtered out of the resulting NodeList.
@@ -84,32 +106,32 @@ func (d *Decomposer) Extract(opts *api.DecomposerOptions) (*sbom.NodeList, error
 // in the filesystem — RPM is not the only system-package format we support
 // and its absence is not an error.
 func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, error) {
-	dOpts := d.getOptions(opts)
-	locations := dOpts.DBPaths
-	if len(locations) == 0 {
-		locations = rpmDBLocations
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, err
 	}
+	return nodeList(source, pkgs, opts)
+}
 
-	dbPath, cleanup, err := stageRpmDB(source, locations)
+// ExtractWithPackageFiles returns what ExtractFromFS and PackageFiles
+// return from one read of the database, which is copied out of the
+// filesystem to be opened.
+func (d *Decomposer) ExtractWithPackageFiles(
+	source fs.FS, opts *api.DecomposerOptions,
+) (*sbom.NodeList, *api.PackageFiles, error) {
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, nil, err
+	}
+	nl, err := nodeList(source, pkgs, opts)
 	if err != nil {
-		return nil, fmt.Errorf("staging rpm database: %w", err)
+		return nil, nil, err
 	}
-	if dbPath == "" {
-		return nil, nil
-	}
-	defer cleanup() //nolint:errcheck // best-effort temp dir cleanup
+	return nl, packageFiles(pkgs), nil
+}
 
-	db, err := rpmdb.Open(dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("opening rpm database: %w", err)
-	}
-	defer db.Close() //nolint:errcheck
-
-	pkgs, err := db.ListPackages()
-	if err != nil {
-		return nil, fmt.Errorf("listing rpm packages: %w", err)
-	}
-
+// nodeList builds the NodeList of the installed packages.
+func nodeList(source fs.FS, pkgs []*rpmdb.PackageInfo, opts *api.DecomposerOptions) (*sbom.NodeList, error) {
 	// os-release feeds the purl namespace and the distro= qualifier. If it's
 	// missing we still emit purls, just without distro information.
 	osr, err := osrelease.Read(source)
@@ -285,6 +307,77 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 		}
 	}
 	return &defaultOptions
+}
+
+// listPackages reads the installed packages from the rpm database in
+// source. found is false when the filesystem holds no rpm database.
+func (d *Decomposer) listPackages(source fs.FS, opts *api.DecomposerOptions) (pkgs []*rpmdb.PackageInfo, found bool, err error) {
+	dOpts := d.getOptions(opts)
+	locations := dOpts.DBPaths
+	if len(locations) == 0 {
+		locations = rpmDBLocations
+	}
+
+	dbPath, cleanup, err := stageRpmDB(source, locations)
+	if err != nil {
+		return nil, false, fmt.Errorf("staging rpm database: %w", err)
+	}
+	if dbPath == "" {
+		return nil, false, nil
+	}
+	defer cleanup() //nolint:errcheck // best-effort temp dir cleanup
+
+	// Without a driver the database opens and then fails at the first
+	// query, saying only that the driver is unknown.
+	if strings.HasSuffix(dbPath, ".sqlite") && !slices.Contains(sql.Drivers(), sqliteDriver) {
+		return nil, false, ErrNoSQLiteDriver
+	}
+
+	db, err := rpmdb.Open(dbPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("opening rpm database: %w", err)
+	}
+	defer db.Close() //nolint:errcheck
+
+	pkgs, err = db.ListPackages()
+	if err != nil {
+		return nil, false, fmt.Errorf("listing rpm packages: %w", err)
+	}
+	return pkgs, true, nil
+}
+
+// OwnedFiles returns the files the installed packages own, as the rpm
+// database lists them. Returns (nil, nil) when no rpm database is present.
+func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	files, err := d.PackageFiles(source, opts)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	return files.Files, nil
+}
+
+// PackageFiles returns the files OwnedFiles does. They are always
+// complete: the rpm database holds each package's files in its header.
+func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error) {
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, err
+	}
+	return packageFiles(pkgs), nil
+}
+
+// packageFiles lists the files of the packages.
+func packageFiles(pkgs []*rpmdb.PackageInfo) *api.PackageFiles {
+	files := &api.PackageFiles{Complete: true}
+	for _, p := range pkgs {
+		for i, base := range p.BaseNames {
+			if isDirEntry(p, i) {
+				continue
+			}
+			files.Files = append(files.Files, filePath(p, i, base))
+		}
+	}
+	return files
 }
 
 var _ api.ContextReporter = (*Decomposer)(nil)

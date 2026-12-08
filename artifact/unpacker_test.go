@@ -28,6 +28,7 @@ import (
 
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/artifact/gobinary"
+	"github.com/carabiner-dev/unpack/artifact/internal/exetest"
 	"github.com/carabiner-dev/unpack/artifact/rustbinary"
 	"github.com/carabiner-dev/unpack/internal/testbin"
 )
@@ -424,6 +425,39 @@ func TestSkip(t *testing.T) {
 		assert.ElementsMatch(t, []string{"app/tool", "app/vendor/helper", "opt/svc/bin/svc", "usr/local/bin/local", "lib.so"}, got)
 	})
 
+	t.Run("system defaults keep where applications are put", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{
+			"usr/src/app/server", "usr/share/product/bin/run", "usr/libexec/plugins/plugin",
+			"var/task/handler", "var/lib/product/tool",
+		}
+		apps := fstest.MapFS{
+			"usr/sbin/daemon": {Data: []byte("GOBIN example.com/daemon")},
+			"etc/tool":        {Data: []byte("GOBIN example.com/etc")},
+		}
+		for _, p := range paths {
+			apps[p] = &fstest.MapFile{Data: []byte("GOBIN example.com/app")}
+		}
+		got := found(t, Options{Skip: DefaultSystemSkips}, &Filesystem{FS: apps})
+		assert.ElementsMatch(t, paths, got)
+	})
+
+	t.Run("system defaults on a windows image", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{"Files/pause.exe", "Files/Program Files/app/app.exe", "Files/app/tool.exe"}
+		windows := fstest.MapFS{
+			"Files/Windows/System32/cmd.exe":           {Data: []byte("GOBIN example.com/cmd")},
+			"Files/Windows/SysWOW64/cmd.exe":           {Data: []byte("GOBIN example.com/cmd")},
+			"UtilityVM/Files/Windows/System32/cmd.exe": {Data: []byte("GOBIN example.com/cmd")},
+			"UtilityVM/Files/EFI/boot.efi":             {Data: []byte("GOBIN example.com/efi")},
+		}
+		for _, p := range paths {
+			windows[p] = &fstest.MapFile{Data: []byte("GOBIN example.com/app")}
+		}
+		got := found(t, Options{Skip: DefaultSystemSkips}, &Filesystem{FS: windows})
+		assert.ElementsMatch(t, paths, got)
+	})
+
 	t.Run("explicit paths are probed regardless", func(t *testing.T) {
 		t.Parallel()
 		got := found(t, Options{Skip: []string{"/usr/"}}, &Filesystem{FS: fsys, Only: []string{"usr/bin/systool"}})
@@ -608,4 +642,81 @@ func TestExtractionsGoBinary(t *testing.T) {
 	require.Len(t, extractions, 1)
 	require.Equal(t, []api.GenerationContext{api.ContextAnalyzed}, extractions[0].Contexts)
 	require.Len(t, extractions[0].NodeList.GetRootElements(), 1)
+}
+
+// TestExtractSkipFiles checks that the scan leaves out the files named in
+// SkipFiles, and still probes one named explicitly.
+func TestExtractSkipFiles(t *testing.T) {
+	t.Parallel()
+	u := newTestUnpacker(&fakeDecomposer{name: "fake", magic: "GOBIN "})
+	u.Options.SkipFiles = map[string]struct{}{"bin/tool": {}}
+
+	lists, err := u.Extract(t.Context(), &Filesystem{FS: testFS()})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	assert.Equal(t, "lib/plugin.so", lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetName())
+
+	lists, err = u.Extract(t.Context(), &Filesystem{FS: testFS(), Only: []string{"bin/tool"}})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	assert.Equal(t, "bin/tool", lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetName())
+}
+
+// TestExtractUnclaimed checks that an executable no decomposer claims is
+// recorded as its file node alone, only when the options ask for it, and
+// that anything else unclaimed is still left out.
+func TestExtractUnclaimed(t *testing.T) {
+	t.Parallel()
+	elf := string(exetest.ELF(".text", []byte("a program nothing reads")))
+	// The same file as a shared library: byte 16 is the ELF type.
+	lib := []byte(elf)
+	lib[16] = 3 // ET_DYN, with no interpreter
+	fsys := fstest.MapFS{
+		"bin/tool":      {Data: []byte("GOBIN example.com/tool")},
+		"bin/native":    {Data: []byte(elf)},
+		"bin/script":    {Data: []byte("#!/bin/sh\n")},
+		"lib/native.so": {Data: lib},
+		"lib/broken":    {Data: []byte("\x7fELF not really")},
+		"etc/config":    {Data: []byte("key=value")},
+	}
+
+	u := newTestUnpacker(&fakeDecomposer{name: "fake", magic: "GOBIN "})
+	lists, err := u.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, lists, 1, "unclaimed executables are not recorded by default")
+
+	u.Options.RecordUnclaimed = true
+	extractions, err := u.Extractions(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, extractions, 2)
+
+	native := extractions[0].NodeList
+	require.Len(t, native.GetNodes(), 1)
+	assert.Empty(t, native.GetEdges())
+	file := native.GetNodeByID(native.GetRootElements()[0])
+	assert.Equal(t, "bin/native", file.GetName())
+	assert.Equal(t, sbom.Node_FILE, file.GetType())
+	assert.Equal(t, sha256Hex(elf), file.GetHashes()[int32(sbom.HashAlgorithm_SHA256)])
+	assert.Equal(t, []api.GenerationContext{api.ContextAnalyzed}, extractions[0].Contexts)
+
+	claimed := extractions[1].NodeList
+	assert.Equal(t, "bin/tool", claimed.GetNodeByID(claimed.GetRootElements()[0]).GetName())
+	assert.NotEmpty(t, claimed.GetEdges())
+
+	// With no decomposer running at all the executable is still recorded,
+	// unless the unpacker is switched off.
+	bare := emptyUnpacker()
+	bare.Options.RecordUnclaimed = true
+	lists, err = bare.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	bare.Options.Enabled = false
+	lists, err = bare.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	assert.Empty(t, lists)
+
+	// It is on under the parents that are whole systems.
+	assert.True(t, u.DefaultsFor("image").RecordUnclaimed)
+	assert.True(t, u.DefaultsFor("system").RecordUnclaimed)
+	assert.False(t, u.DefaultsFor("release").RecordUnclaimed)
 }

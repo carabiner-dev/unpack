@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"slices"
 
 	"github.com/protobom/protobom/pkg/sbom"
 
@@ -76,43 +78,152 @@ var _ api.ExtractionUnpacker = (*Unpacker)(nil)
 // Extractions is Extract, returning with each NodeList the context its
 // decomposer reads in.
 func (u *Unpacker) Extractions(_ context.Context, subject api.DecomposableSubject) ([]*api.Extraction, error) {
+	extractions, _, err := u.read(subject, true, false)
+	return extractions, err
+}
+
+// FileOwnership is what the package managers of a system say they
+// installed.
+type FileOwnership struct {
+	// Files is the path of every file a package manager installed, sorted
+	// and without duplicates, as the decomposers that implement FileOwner
+	// report them: absolute, and not resolved against the system's
+	// symlinks. It is empty for a system no package manager manages and
+	// for one whose databases record no file lists.
+	Files []string
+
+	// Distribution reports whether the files of the distribution itself
+	// are among them, all of them: a DistributionOwner listed the files of
+	// every package it installed. A file in a system directory that is
+	// not in Files then belongs to no package. Where it is false, Files
+	// holds what language package managers installed and at most part of
+	// the distribution, and says nothing about the rest of the system.
+	Distribution bool
+}
+
+// OwnedFiles returns the Files of the system's FileOwnership.
+func (u *Unpacker) OwnedFiles(ctx context.Context, subject api.DecomposableSubject) ([]string, error) {
+	ownership, err := u.FileOwnership(ctx, subject)
+	if ownership == nil {
+		return nil, err
+	}
+	return ownership.Files, err
+}
+
+// FileOwnership asks the decomposers that implement FileOwner which files
+// their package managers installed. A decomposer that fails does not stop
+// the others; its error is returned with what they reported.
+func (u *Unpacker) FileOwnership(_ context.Context, subject api.DecomposableSubject) (*FileOwnership, error) {
+	_, ownership, err := u.read(subject, false, true)
+	return ownership, err
+}
+
+// ExtractionsWithOwnership returns what Extractions and FileOwnership
+// return, reading each database once where its decomposer can (see
+// PackageFilesExtractor). A caller that needs both should ask for them
+// here.
+func (u *Unpacker) ExtractionsWithOwnership(
+	_ context.Context, subject api.DecomposableSubject,
+) ([]*api.Extraction, *FileOwnership, error) {
+	return u.read(subject, true, true)
+}
+
+// read runs the decomposers over the subject for the packages, for the
+// files their package managers installed, or for both. What was not asked
+// for is returned nil. A decomposer that fails does not stop the others;
+// its error is returned with what they reported.
+func (u *Unpacker) read(
+	subject api.DecomposableSubject, packages, files bool,
+) ([]*api.Extraction, *FileOwnership, error) {
 	if subject == nil {
-		return nil, fmt.Errorf("system unpacker received a nil subject")
+		return nil, nil, fmt.Errorf("system unpacker received a nil subject")
 	}
 	s, ok := subject.(System)
 	if !ok {
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"system unpacker cannot process subject of type %q", subject.DecomposableType(),
 		)
 	}
 
 	src, err := s.FileSystem()
 	if err != nil {
-		return nil, fmt.Errorf("opening system filesystem: %w", err)
+		return nil, nil, fmt.Errorf("opening system filesystem: %w", err)
 	}
 
 	opts := &api.DecomposerOptions{
 		IncludeFiles: u.Options.IncludeFiles,
 	}
 	var extractions []*api.Extraction
+	var ownership *FileOwnership
+	if files {
+		ownership = &FileOwnership{}
+	}
 	var errs []error
+	var listed, partial bool
 	for name, d := range u.decomposers {
-		nl, err := d.ExtractFromFS(src, opts)
+		nl, owned, err := readDecomposer(d, src, opts, packages, files)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("decomposer %q: %w", name, err))
 			continue
 		}
-		if nl == nil {
+		if nl != nil {
+			extraction := api.NewExtraction(nl)
+			extraction.AddContextOf(d)
+			extractions = append(extractions, extraction)
+		}
+		if owned == nil {
 			continue
 		}
-		extraction := api.NewExtraction(nl)
-		extraction.AddContextOf(d)
-		extractions = append(extractions, extraction)
+		ownership.Files = append(ownership.Files, owned.Files...)
+		if _, ok := d.(DistributionOwner); ok {
+			listed = listed || len(owned.Files) > 0
+			partial = partial || !owned.Complete
+		}
 	}
-	if len(errs) > 0 {
-		return extractions, errors.Join(errs...)
+	if files {
+		// A decomposer that failed may be the one that knows the
+		// distribution.
+		ownership.Distribution = listed && !partial && len(errs) == 0
+		slices.Sort(ownership.Files)
+		ownership.Files = slices.Compact(ownership.Files)
 	}
-	return extractions, nil
+	return extractions, ownership, errors.Join(errs...)
+}
+
+// readDecomposer asks one decomposer for its packages, for the files its
+// package manager installed, or for both, in one read of its database
+// where it can give both from one. The files are nil when they were not
+// asked for, the decomposer does not report any, or its database is not
+// there.
+func readDecomposer(
+	d SystemDecomposer, src fs.FS, opts *api.DecomposerOptions, packages, files bool,
+) (nl *sbom.NodeList, owned *api.PackageFiles, err error) {
+	if both, ok := d.(PackageFilesExtractor); ok && packages && files {
+		return both.ExtractWithPackageFiles(src, opts)
+	}
+	if packages {
+		if nl, err = d.ExtractFromFS(src, opts); err != nil {
+			return nil, nil, err
+		}
+	}
+	if !files {
+		return nl, nil, nil
+	}
+	switch owner := d.(type) {
+	case DistributionOwner:
+		if owned, err = owner.PackageFiles(src, &api.DecomposerOptions{}); err != nil {
+			return nil, nil, err
+		}
+	case FileOwner:
+		paths, err := owner.OwnedFiles(src, &api.DecomposerOptions{})
+		if err != nil {
+			return nil, nil, err
+		}
+		if paths != nil {
+			owned = &api.PackageFiles{Files: paths}
+		}
+	}
+	return nl, owned, nil
 }
 
 // RegisterDecomposer adds a decomposer to the unpacker. The decomposer must

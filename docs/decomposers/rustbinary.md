@@ -84,8 +84,9 @@ Like the [Go binary decomposer](gobinary.md), this one answers **images
 and system roots** to the `api.SubjectDefaults` trait and not
 **codebases**, and the same switches apply: `--skip-artifact rustbinary`
 on either command, `--no-artifacts` on `unpack image`, and the
-`ArtifactDecomposers` map on the image unpacker. The default skip list
-for system directories applies too.
+`ArtifactDecomposers` map on the image unpacker. What the scan leaves out
+by default (the files of installed packages, or the system directories)
+applies too.
 
 ## Options
 

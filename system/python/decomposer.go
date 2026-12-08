@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 
 	"github.com/protobom/protobom/pkg/sbom"
 
@@ -63,6 +64,33 @@ func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*
 		return nil, nil
 	}
 	return python.InstalledNodeList(dists, opts != nil && opts.IncludeFiles)
+}
+
+// OwnedFiles returns the files the installed distributions own, as their
+// RECORDs list them: the modules in site-packages and what an installation
+// puts outside it, such as the executables in bin. Returns (nil, nil) when
+// the filesystem holds no Python. A distribution without a RECORD
+// contributes nothing.
+func (d *Decomposer) OwnedFiles(source fs.FS, _ *api.DecomposerOptions) ([]string, error) {
+	dists, err := python.FindDistributions(source)
+	if err != nil {
+		return nil, fmt.Errorf("scanning for installed distributions: %w", err)
+	}
+
+	var paths []string
+	for _, dist := range dists {
+		// RECORD paths are relative to the directory the dist-info is in,
+		// and may climb out of it (../../../bin/pip).
+		sitePackages := path.Dir(dist.Path)
+		for _, file := range dist.Files {
+			if path.IsAbs(file.Path) {
+				paths = append(paths, path.Clean(file.Path))
+				continue
+			}
+			paths = append(paths, path.Join("/", sitePackages, file.Path))
+		}
+	}
+	return paths, nil
 }
 
 var _ api.ContextReporter = (*Decomposer)(nil)

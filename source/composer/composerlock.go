@@ -59,6 +59,12 @@ type ComposerPackage struct {
 	// company itself. The lock names nobody else for a package, so they
 	// are who it is supplied by.
 	Authors []ComposerAuthor `json:"authors"`
+
+	// InstallPath is the directory the package is installed in, relative
+	// to the directory of the installed.json that names it. Only an
+	// installed.json written by Composer 2 has it, and not for a package
+	// that installs no files, such as a metapackage.
+	InstallPath string `json:"install-path"`
 }
 
 // ComposerAuthor is one author of a package.

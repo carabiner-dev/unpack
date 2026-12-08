@@ -106,6 +106,53 @@ func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*
 	return packagesToNodeList(source, pkgs, osr, fsrc)
 }
 
+// OwnedFiles returns the files the installed packages own, read from the
+// file lists kept beside the dpkg database. Returns (nil, nil) when no dpkg
+// database is present. A package whose list is missing, as distroless
+// images ship some, contributes nothing.
+func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	files, err := d.PackageFiles(source, opts)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	return files.Files, nil
+}
+
+// PackageFiles returns the files OwnedFiles does. They are complete when
+// every package in the database has its file list beside it.
+func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error) {
+	dOpts := d.getOptions(opts)
+	locations := dOpts.DBPaths
+	if len(locations) == 0 {
+		locations = dpkgDBLocations
+	}
+
+	pkgs, dbPath, isDir, err := readDpkgDB(source, locations)
+	if err != nil {
+		return nil, fmt.Errorf("reading dpkg database: %w", err)
+	}
+	if pkgs == nil {
+		return nil, nil
+	}
+
+	fsrc := newFileSource(source, dbPath, isDir)
+	files := &api.PackageFiles{Complete: true}
+	for _, p := range pkgs {
+		entries, err := fsrc.packageFiles(p)
+		if err != nil {
+			return nil, fmt.Errorf("reading the files of %s: %w", p.Name, err)
+		}
+		// A list that is there and names no files is not nil.
+		if entries == nil {
+			files.Complete = false
+		}
+		for _, e := range entries {
+			files.Files = append(files.Files, e.path)
+		}
+	}
+	return files, nil
+}
+
 // readDpkgDB looks for the first dpkg database that exists in source at any
 // of the given locations and parses it, reporting where it was found and
 // whether it is a status.d-style directory of single-stanza files (as

@@ -57,6 +57,17 @@ func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*
 	return nl, nil
 }
 
+// OwnedFiles returns the files of the installed packages: what is in the
+// directory each one was installed in. Returns (nil, nil) when the
+// filesystem holds no Composer.
+func (d *Decomposer) OwnedFiles(source fs.FS, _ *api.DecomposerOptions) ([]string, error) {
+	files, err := phpcomposer.InstalledFiles(source)
+	if err != nil {
+		return nil, fmt.Errorf("listing the files of installed composer packages: %w", err)
+	}
+	return files, nil
+}
+
 var _ api.ContextReporter = (*Decomposer)(nil)
 
 // GenerationContext says in what context the decomposer's data is read:

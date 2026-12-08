@@ -253,11 +253,17 @@ unpack artifact --sign -o tool.bundle.json ./bin/tool
 
 Container image scans run the same probe over the image filesystem, so a Go
 binary in a distroless image shows up with its modules next to the OS
-package inventory. The scan skips the distribution's own directories, such
-as `/usr/bin` and `/usr/lib`, whose contents belong to the installed packages,
-and looks where applications land: `/app`, `/opt`, `/usr/local`, the root.
+package inventory. The scan skips the files the package manager installed,
+which belong to the installed packages, and looks at everything else. Where
+the package manager lacks the file list of some package, or there is none,
+it also skips the distribution's own directories, such as `/usr/bin` and
+`/usr/lib`, and looks where applications land: `/app`, `/opt`, `/usr/local`,
+the root. An executable the scan can read nothing from, such as a C program,
+is listed as a file with its hashes, so that software no package accounts
+for still shows up.
 Use `unpack image --no-artifacts` to skip the scan, `--skip-artifact gobinary`
-to leave out one kind of artifact, `--skip-path` to leave out more paths, and
+to leave out one kind of artifact, `--skip-path` to leave out more paths,
+`--no-unclaimed` to leave out the programs it cannot read, and
 `--scan-system-dirs` to scan everything.
 
 ## Supported Ecosystems
