@@ -258,7 +258,9 @@ which belong to the installed packages, and looks at everything else. Where
 the package manager lacks the file list of some package, or there is none,
 it also skips the distribution's own directories, such as `/usr/bin` and
 `/usr/lib`, and looks where applications land: `/app`, `/opt`, `/usr/local`,
-the root.
+the root. An executable the scan can read nothing from, such as a C program,
+is listed as a file with its hashes, so that software no package accounts
+for still shows up.
 Use `unpack image --no-artifacts` to skip the scan, `--skip-artifact gobinary`
 to leave out one kind of artifact, `--skip-path` to leave out more paths, and
 `--scan-system-dirs` to scan everything.

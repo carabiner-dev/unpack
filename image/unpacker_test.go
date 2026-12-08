@@ -269,10 +269,30 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		t.Parallel()
 		u := NewUnpacker()
 		u.Options.ArtifactDecomposers = map[string]bool{"gobinary": false}
+		u.Options.SkipUnclaimed = true
 		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
 		require.NoError(t, err)
 		files, _ := contained(lists[0])
 		assert.Empty(t, files)
+	})
+
+	t.Run("unclaimed executables", func(t *testing.T) {
+		t.Parallel()
+		// With nothing to read the executables, they are recorded as
+		// files and nothing more.
+		u := NewUnpacker()
+		u.Options.ArtifactDecomposers = map[string]bool{"gobinary": false}
+		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.NoError(t, err)
+		nl := lists[0]
+		files, _ := contained(nl)
+		require.Len(t, files, 2, "the script is not an executable")
+		for _, f := range files {
+			assert.Len(t, f.GetHashes(), 3)
+			assert.Nil(t, nl.GetEdgeByType(f.GetId(), sbom.Edge_generatedFrom))
+		}
+		assert.Equal(t, "usr/bin/systool", files[0].GetName())
+		assert.Equal(t, "usr/local/bin/tool", files[1].GetName())
 	})
 }
 

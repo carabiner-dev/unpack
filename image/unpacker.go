@@ -76,6 +76,12 @@ type Options struct {
 	// ScanSystemDirs).
 	ArtifactSkip []string
 
+	// SkipUnclaimed leaves out the executables no artifact decomposer
+	// claims. By default the scan records each one it comes across as a
+	// file, with its path and hashes: a program the image carries that no
+	// package accounts for and whose contents nothing describes.
+	SkipUnclaimed bool
+
 	// ScanSystemDirs makes the artifact scan cover everything in the
 	// image. By default the scan leaves out what the system packages
 	// inventory: the files a package manager installed, wherever they
@@ -511,6 +517,9 @@ func (u *Unpacker) extractArtifacts(
 			opts.Skip = nil
 		}
 		opts.SkipFiles = owned
+		if u.Options.SkipUnclaimed {
+			opts.RecordUnclaimed = false
+		}
 		opts.Skip = append(opts.Skip, u.Options.ArtifactSkip...)
 		opts.Networking = u.Options.Networking
 		au.Options = opts

@@ -28,6 +28,7 @@ import (
 
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/artifact/gobinary"
+	"github.com/carabiner-dev/unpack/artifact/internal/exetest"
 	"github.com/carabiner-dev/unpack/artifact/rustbinary"
 	"github.com/carabiner-dev/unpack/internal/testbin"
 )
@@ -643,4 +644,63 @@ func TestExtractSkipFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, lists, 1)
 	assert.Equal(t, "bin/tool", lists[0].GetNodeByID(lists[0].GetRootElements()[0]).GetName())
+}
+
+// TestExtractUnclaimed checks that an executable no decomposer claims is
+// recorded as its file node alone, only when the options ask for it, and
+// that anything else unclaimed is still left out.
+func TestExtractUnclaimed(t *testing.T) {
+	t.Parallel()
+	elf := string(exetest.ELF(".text", []byte("a program nothing reads")))
+	// The same file as a shared library: byte 16 is the ELF type.
+	lib := []byte(elf)
+	lib[16] = 3 // ET_DYN, with no interpreter
+	fsys := fstest.MapFS{
+		"bin/tool":      {Data: []byte("GOBIN example.com/tool")},
+		"bin/native":    {Data: []byte(elf)},
+		"bin/script":    {Data: []byte("#!/bin/sh\n")},
+		"lib/native.so": {Data: lib},
+		"lib/broken":    {Data: []byte("\x7fELF not really")},
+		"etc/config":    {Data: []byte("key=value")},
+	}
+
+	u := newTestUnpacker(&fakeDecomposer{name: "fake", magic: "GOBIN "})
+	lists, err := u.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, lists, 1, "unclaimed executables are not recorded by default")
+
+	u.Options.RecordUnclaimed = true
+	extractions, err := u.Extractions(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, extractions, 2)
+
+	native := extractions[0].NodeList
+	require.Len(t, native.GetNodes(), 1)
+	assert.Empty(t, native.GetEdges())
+	file := native.GetNodeByID(native.GetRootElements()[0])
+	assert.Equal(t, "bin/native", file.GetName())
+	assert.Equal(t, sbom.Node_FILE, file.GetType())
+	assert.Equal(t, sha256Hex(elf), file.GetHashes()[int32(sbom.HashAlgorithm_SHA256)])
+	assert.Equal(t, []api.GenerationContext{api.ContextAnalyzed}, extractions[0].Contexts)
+
+	claimed := extractions[1].NodeList
+	assert.Equal(t, "bin/tool", claimed.GetNodeByID(claimed.GetRootElements()[0]).GetName())
+	assert.NotEmpty(t, claimed.GetEdges())
+
+	// With no decomposer running at all the executable is still recorded,
+	// unless the unpacker is switched off.
+	bare := emptyUnpacker()
+	bare.Options.RecordUnclaimed = true
+	lists, err = bare.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	require.Len(t, lists, 1)
+	bare.Options.Enabled = false
+	lists, err = bare.Extract(t.Context(), &Filesystem{FS: fsys})
+	require.NoError(t, err)
+	assert.Empty(t, lists)
+
+	// It is on under the parents that are whole systems.
+	assert.True(t, u.DefaultsFor("image").RecordUnclaimed)
+	assert.True(t, u.DefaultsFor("system").RecordUnclaimed)
+	assert.False(t, u.DefaultsFor("release").RecordUnclaimed)
 }

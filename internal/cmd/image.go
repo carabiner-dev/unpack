@@ -89,7 +89,10 @@ and looks at everything else, wherever it is. In an image whose package
 manager does not have the file list of every package, or that has none, it
 also leaves out the distribution's own directories (/usr/bin, /usr/lib,
 /etc, ...) and looks where applications are installed: /app, /opt, /usr/local,
-/home, the root. Use --no-artifacts to skip the scan, --skip-artifact to
+/home, the root. A program the scan comes across that it cannot read
+anything from (one written in C, say) is added as a file with its hashes,
+so that software no package accounts for is at least listed. Use
+--no-artifacts to skip the scan, --skip-artifact to
 leave out one kind of artifact, --skip-path to leave out more paths, and
 --scan-system-dirs to scan everything.
 

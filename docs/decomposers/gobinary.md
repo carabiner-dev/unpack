@@ -121,6 +121,12 @@ Composer installed are still left out.
 `--skip-path` narrows the scan further with gitignore-style patterns and
 `--scan-system-dirs` opens it up to everything, the packages' files
 included.
+
+An executable the scan reaches that no decomposer claims (a C program, a
+Go binary built without module information, one whose decomposer was
+switched off) is still recorded inside an image: a file node with its
+path and hashes and no package graph below it. Shared libraries, object
+files, scripts and other files are not. `SkipUnclaimed` on the image unpacker turns that off.
 `unpack artifact PATH` skips nothing: the user pointed at the path.
 
 ## Options

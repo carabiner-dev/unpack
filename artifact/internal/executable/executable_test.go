@@ -5,6 +5,9 @@ package executable
 
 import (
 	"bytes"
+	"debug/elf"
+	"debug/macho"
+	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,4 +72,48 @@ func TestSection(t *testing.T) {
 			assert.Nil(t, got)
 		}
 	})
+}
+
+// TestProgram checks that programs are told from the other files their
+// object formats hold.
+func TestProgram(t *testing.T) {
+	t.Parallel()
+
+	// patched returns the fixture with one 16-bit little-endian field set.
+	patched := func(data []byte, off int, v uint16) []byte {
+		out := bytes.Clone(data)
+		binary.LittleEndian.PutUint16(out[off:], v)
+		return out
+	}
+	const (
+		elfType   = 16            // e_type
+		peFlags   = 0x40 + 4 + 18 // Characteristics, after the PE signature
+		machoType = 12            // filetype
+	)
+	elfExe := exetest.ELF(".text", []byte("code"))
+	peExe := exetest.PE(".text", []byte("code"))
+	machoExe := exetest.MachO("__text", []byte("code"))
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"elf executable", elfExe, true},
+		{"elf shared library", patched(elfExe, elfType, uint16(elf.ET_DYN)), false},
+		{"elf object", patched(elfExe, elfType, uint16(elf.ET_REL)), false},
+		{"elf core", patched(elfExe, elfType, uint16(elf.ET_CORE)), false},
+		{"pe executable", peExe, true},
+		{"pe dll", patched(peExe, peFlags, 0x2000), false},
+		{"mach-o executable", machoExe, true},
+		{"mach-o dylib", patched(machoExe, machoType, uint16(macho.TypeDylib)), false},
+		{"malformed", []byte("\x7fELF not really"), false},
+		{"not an executable", []byte("#!/bin/sh\n"), false},
+		{"empty", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, Program(bytes.NewReader(tc.data)))
+		})
+	}
 }

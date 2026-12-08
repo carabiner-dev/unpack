@@ -23,6 +23,7 @@ import (
 
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/artifact/gobinary"
+	"github.com/carabiner-dev/unpack/artifact/internal/executable"
 	"github.com/carabiner-dev/unpack/artifact/jar"
 	"github.com/carabiner-dev/unpack/artifact/rustbinary"
 )
@@ -75,6 +76,15 @@ type Options struct {
 	// IncludeBuild includes the dependencies that built an artifact, when
 	// the artifact records them, related through buildDependency edges.
 	IncludeBuild bool
+
+	// RecordUnclaimed records a program (an ELF, PE or Mach-O executable;
+	// not a shared library or an object file) that no decomposer claims:
+	// one the scan can say nothing about but that it is there. It is
+	// returned as a list holding its file node alone, with its path and
+	// hashes and no package graph below it. Off by default; DefaultsFor switches it on
+	// under parents that are whole systems, where such a file is software
+	// no package accounts for.
+	RecordUnclaimed bool
 
 	// Concurrency is how many files are probed at once.
 	Concurrency int
@@ -169,7 +179,7 @@ type Unpacker struct {
 // parent subject of the given type, such as "image": DefaultOptions with each
 // registered decomposer switched on or off according to its own defaults,
 // and, under a parent that is a whole system, DefaultSystemSkips as the
-// skip list. Decomposers that implement api.SubjectDefaults run only under
+// skip list and RecordUnclaimed on. Decomposers that implement api.SubjectDefaults run only under
 // the parents they list; the rest run everywhere. Parents call this, adjust
 // the result to what their caller asked for, and set it as the unpacker's
 // Options.
@@ -178,6 +188,7 @@ func (u *Unpacker) DefaultsFor(parentSubjectType string) Options {
 	opts.Algorithms = slices.Clone(opts.Algorithms)
 	if slices.Contains(systemRootParents, parentSubjectType) {
 		opts.Skip = slices.Clone(DefaultSystemSkips)
+		opts.RecordUnclaimed = true
 	}
 	opts.Decomposers = make(map[string]bool, len(u.decomposers))
 	for name, d := range u.decomposers {
@@ -254,7 +265,7 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 	}
 
 	decomposers := u.active()
-	if len(decomposers) == 0 {
+	if len(decomposers) == 0 && (!u.Options.Enabled || !u.Options.RecordUnclaimed) {
 		return nil, nil
 	}
 
@@ -309,7 +320,8 @@ func (u *Unpacker) Extractions(ctx context.Context, subject api.DecomposableSubj
 
 // probe runs the decomposers over one file. The first decomposer to claim
 // the file wins; its graph is returned rooted at a node for the file, with
-// the context that decomposer reads in.
+// the context that decomposer reads in. A program none of them claims is
+// returned as its file node alone when the options record those.
 // The built-in decomposers take a context. They cannot say so themselves:
 // this package imports theirs.
 var (
@@ -349,7 +361,8 @@ func (u *Unpacker) probe(
 			candidates = append(candidates, d)
 		}
 	}
-	if len(candidates) == 0 {
+	unclaimed := u.Options.RecordUnclaimed && executable.Magic(header)
+	if len(candidates) == 0 && !unclaimed {
 		return nil, nil
 	}
 
@@ -374,7 +387,17 @@ func (u *Unpacker) probe(
 		extraction.AddContextOf(d)
 		return extraction, nil
 	}
-	return nil, nil
+	if !unclaimed || !executable.Program(ra) {
+		return nil, nil
+	}
+
+	// Nothing says what the executable is made of. That it is there, and
+	// what it hashes to, is found by taking the subject apart.
+	file, err := wrapInFile(nil, path, ra, info.Size(), algos)
+	if err != nil {
+		return nil, err
+	}
+	return api.NewExtraction(file, api.ContextAnalyzed), nil
 }
 
 // readerAt returns random access to an open file. Files that support it
@@ -395,7 +418,7 @@ func readerAt(f fs.File, header []byte, size int64) (io.ReaderAt, error) {
 // wrapInFile builds the list returned for one artifact: a file node carrying
 // the path of the artifact and its hashes in algos, which hashAlgorithms
 // must know, as the root, with the decomposer's graph related to it as what
-// the file was generated from.
+// the file was generated from. A nil graph leaves the file node alone.
 func wrapInFile(
 	graph *sbom.NodeList, path string, ra io.ReaderAt, size int64, algos []intoto.HashAlgorithm,
 ) (*sbom.NodeList, error) {
@@ -418,6 +441,9 @@ func wrapInFile(
 	}
 	nl := sbom.NewNodeList()
 	nl.AddRootNode(file)
+	if graph == nil {
+		return nl, nil
+	}
 	if err := nl.RelateNodeListAtID(graph, file.GetId(), sbom.Edge_generatedFrom); err != nil {
 		return nil, fmt.Errorf("relating artifact graph to %q: %w", path, err)
 	}
