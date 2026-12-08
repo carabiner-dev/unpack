@@ -84,30 +84,9 @@ func (d *Decomposer) Extract(opts *api.DecomposerOptions) (*sbom.NodeList, error
 // in the filesystem — RPM is not the only system-package format we support
 // and its absence is not an error.
 func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, error) {
-	dOpts := d.getOptions(opts)
-	locations := dOpts.DBPaths
-	if len(locations) == 0 {
-		locations = rpmDBLocations
-	}
-
-	dbPath, cleanup, err := stageRpmDB(source, locations)
-	if err != nil {
-		return nil, fmt.Errorf("staging rpm database: %w", err)
-	}
-	if dbPath == "" {
-		return nil, nil
-	}
-	defer cleanup() //nolint:errcheck // best-effort temp dir cleanup
-
-	db, err := rpmdb.Open(dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("opening rpm database: %w", err)
-	}
-	defer db.Close() //nolint:errcheck
-
-	pkgs, err := db.ListPackages()
-	if err != nil {
-		return nil, fmt.Errorf("listing rpm packages: %w", err)
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, err
 	}
 
 	// os-release feeds the purl namespace and the distro= qualifier. If it's
@@ -285,6 +264,57 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 		}
 	}
 	return &defaultOptions
+}
+
+// listPackages reads the installed packages from the rpm database in
+// source. found is false when the filesystem holds no rpm database.
+func (d *Decomposer) listPackages(source fs.FS, opts *api.DecomposerOptions) (pkgs []*rpmdb.PackageInfo, found bool, err error) {
+	dOpts := d.getOptions(opts)
+	locations := dOpts.DBPaths
+	if len(locations) == 0 {
+		locations = rpmDBLocations
+	}
+
+	dbPath, cleanup, err := stageRpmDB(source, locations)
+	if err != nil {
+		return nil, false, fmt.Errorf("staging rpm database: %w", err)
+	}
+	if dbPath == "" {
+		return nil, false, nil
+	}
+	defer cleanup() //nolint:errcheck // best-effort temp dir cleanup
+
+	db, err := rpmdb.Open(dbPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("opening rpm database: %w", err)
+	}
+	defer db.Close() //nolint:errcheck
+
+	pkgs, err = db.ListPackages()
+	if err != nil {
+		return nil, false, fmt.Errorf("listing rpm packages: %w", err)
+	}
+	return pkgs, true, nil
+}
+
+// OwnedFiles returns the files the installed packages own, as the rpm
+// database lists them. Returns (nil, nil) when no rpm database is present.
+func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, err
+	}
+
+	var paths []string
+	for _, p := range pkgs {
+		for i, base := range p.BaseNames {
+			if isDirEntry(p, i) {
+				continue
+			}
+			paths = append(paths, filePath(p, i, base))
+		}
+	}
+	return paths, nil
 }
 
 var _ api.ContextReporter = (*Decomposer)(nil)

@@ -6,6 +6,7 @@ package rpm
 import (
 	"os"
 	"testing"
+	"testing/fstest"
 
 	rpmdb "github.com/knqyf263/go-rpmdb/pkg"
 	"github.com/package-url/packageurl-go"
@@ -368,4 +369,20 @@ func TestExtractFromFS_NoDB(t *testing.T) {
 	nl, err := d.ExtractFromFS(source, nil)
 	require.NoError(t, err)
 	assert.Nil(t, nl)
+}
+
+// TestOwnedFiles checks the paths the rpm database owns, and that a
+// filesystem without a database owns none.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+	d := New()
+
+	paths, err := d.OwnedFiles(os.DirFS("testdata/rhel8-libuuid"), nil)
+	require.NoError(t, err)
+	require.Len(t, paths, 5, "the two directories the package owns are not files")
+	assert.Contains(t, paths, "/usr/lib64/libuuid.so.1.3.0")
+
+	none, err := d.OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
 }

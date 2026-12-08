@@ -33,17 +33,10 @@ func addPackageFiles(nl *sbom.NodeList, p *rpmdb.PackageInfo, packageID string) 
 	}
 	algo, hasAlgo := mapDigestAlgorithm(p.DigestAlgorithm)
 	for i, base := range p.BaseNames {
-		if i < len(p.FileModes) && p.FileModes[i]&modeTypeMask == modeDir {
+		if isDirEntry(p, i) {
 			continue
 		}
-		dir := ""
-		if i < len(p.DirIndexes) {
-			idx := int(p.DirIndexes[i])
-			if idx >= 0 && idx < len(p.DirNames) {
-				dir = p.DirNames[idx]
-			}
-		}
-		path := dir + base
+		path := filePath(p, i, base)
 
 		node := &sbom.Node{
 			Id:       uuid.NewString(),
@@ -61,6 +54,24 @@ func addPackageFiles(nl *sbom.NodeList, p *rpmdb.PackageInfo, packageID string) 
 		}
 	}
 	return nil
+}
+
+// isDirEntry reports whether entry i of p's file list is a directory.
+func isDirEntry(p *rpmdb.PackageInfo, i int) bool {
+	return i < len(p.FileModes) && p.FileModes[i]&modeTypeMask == modeDir
+}
+
+// filePath joins the directory entry i of p's file list points at with its
+// base name.
+func filePath(p *rpmdb.PackageInfo, i int, base string) string {
+	dir := ""
+	if i < len(p.DirIndexes) {
+		idx := int(p.DirIndexes[i])
+		if idx >= 0 && idx < len(p.DirNames) {
+			dir = p.DirNames[idx]
+		}
+	}
+	return dir + base
 }
 
 // mapDigestAlgorithm maps the RPM/PGP hash algorithm enum to protobom's. The

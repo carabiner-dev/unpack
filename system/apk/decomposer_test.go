@@ -311,3 +311,19 @@ func TestExtractFromFS_Wolfi(t *testing.T) {
 		stdcpp.GetUrlDownload(),
 	)
 }
+
+// TestOwnedFiles checks the paths the apk database owns, and that a
+// filesystem without a database owns none.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+	d := New()
+
+	paths, err := d.OwnedFiles(os.DirFS("testdata/alpine324"), nil)
+	require.NoError(t, err)
+	require.Len(t, paths, 110, "one per R: record")
+	assert.Contains(t, paths, "/lib/ld-musl-x86_64.so.1")
+
+	none, err := d.OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}

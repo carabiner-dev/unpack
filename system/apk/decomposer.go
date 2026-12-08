@@ -265,6 +265,32 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 	return &defaultOptions
 }
 
+// OwnedFiles returns the files the installed packages own, as the apk
+// database lists them. Returns (nil, nil) when no apk database is present.
+func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	dOpts := d.getOptions(opts)
+	locations := dOpts.DBPaths
+	if len(locations) == 0 {
+		locations = apkDBLocations
+	}
+
+	pkgs, err := readApkDB(source, locations)
+	if err != nil {
+		return nil, fmt.Errorf("reading apk database: %w", err)
+	}
+	if pkgs == nil {
+		return nil, nil
+	}
+
+	var paths []string
+	for _, p := range pkgs {
+		for _, f := range p.Files {
+			paths = append(paths, f.Path)
+		}
+	}
+	return paths, nil
+}
+
 var _ api.ContextReporter = (*Decomposer)(nil)
 
 // GenerationContext says in what context the decomposer's data is read:

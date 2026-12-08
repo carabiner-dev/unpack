@@ -28,3 +28,16 @@ type SystemDecomposer interface {
 	// system, which is not an error.
 	ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, error)
 }
+
+// FileOwner is implemented by the system decomposers that read the database
+// of a system's package manager and can say which files it installed.
+type FileOwner interface {
+	// OwnedFiles returns the path of every file the installed packages
+	// own, in no particular order. Paths are absolute ("/usr/bin/ls") and
+	// spelled as the database records them: a path that crosses a symlink
+	// on the system, such as /bin on a merged-/usr distribution, is not
+	// resolved. Directories are left out. Returning (nil, nil) means the
+	// decomposer's database is not present, which is not an error; a
+	// database that records no file lists returns none either.
+	OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error)
+}

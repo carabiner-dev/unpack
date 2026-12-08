@@ -153,3 +153,36 @@ Description: Basic TCP/IP networking system
 		assert.NotEmpty(t, f.GetHashes()[int32(sbom.HashAlgorithm_MD5)])
 	}
 }
+
+// TestOwnedFiles checks the paths the dpkg database owns in both layouts,
+// and that a filesystem without a database owns none.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+	d := New()
+
+	classic, err := d.OwnedFiles(classicFilesFS(), nil)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"/lib/x86_64-linux-gnu/libc-2.31.so",
+		"/usr/share/doc/libc6/copyright",
+	}, classic, "directories are not files")
+
+	distroless, err := d.OwnedFiles(fstest.MapFS{
+		"var/lib/dpkg/status.d/base-files": &fstest.MapFile{
+			Data: []byte("Package: base-files\nVersion: 11.1+deb11u7\nArchitecture: amd64\n"),
+		},
+		"var/lib/dpkg/status.d/base-files.md5sums": &fstest.MapFile{
+			Data: []byte("bbc8c6a09a87423a4a4cb43c1c9a9d49  etc/debian_version\n"),
+		},
+		// No md5sums beside it: the package owns nothing we can name.
+		"var/lib/dpkg/status.d/netbase": &fstest.MapFile{
+			Data: []byte("Package: netbase\nVersion: 6.3\nArchitecture: all\n"),
+		},
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/etc/debian_version"}, distroless)
+
+	none, err := d.OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}

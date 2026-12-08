@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/protobom/protobom/pkg/sbom"
 
@@ -113,6 +114,46 @@ func (u *Unpacker) Extractions(_ context.Context, subject api.DecomposableSubjec
 		return extractions, errors.Join(errs...)
 	}
 	return extractions, nil
+}
+
+// OwnedFiles returns the path of every file the system's package managers
+// installed, sorted and without duplicates, as the decomposers that
+// implement FileOwner report them: absolute, and not resolved against the
+// system's symlinks. It is empty for a system no package manager manages
+// and for one whose databases record no file lists. A decomposer that fails
+// does not stop the others; its error is returned with their paths.
+func (u *Unpacker) OwnedFiles(_ context.Context, subject api.DecomposableSubject) ([]string, error) {
+	if subject == nil {
+		return nil, fmt.Errorf("system unpacker received a nil subject")
+	}
+	s, ok := subject.(System)
+	if !ok {
+		return nil, fmt.Errorf(
+			"system unpacker cannot process subject of type %q", subject.DecomposableType(),
+		)
+	}
+
+	src, err := s.FileSystem()
+	if err != nil {
+		return nil, fmt.Errorf("opening system filesystem: %w", err)
+	}
+
+	var paths []string
+	var errs []error
+	for name, d := range u.decomposers {
+		owner, ok := d.(FileOwner)
+		if !ok {
+			continue
+		}
+		owned, err := owner.OwnedFiles(src, &api.DecomposerOptions{})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("decomposer %q: %w", name, err))
+			continue
+		}
+		paths = append(paths, owned...)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), errors.Join(errs...)
 }
 
 // RegisterDecomposer adds a decomposer to the unpacker. The decomposer must

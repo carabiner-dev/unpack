@@ -101,3 +101,23 @@ func TestUnpackerExtractions(t *testing.T) {
 	require.Equal(t, []api.GenerationContext{api.ContextAnalyzed}, extractions[0].Contexts)
 	require.Len(t, extractions[0].NodeList.GetNodes(), 1)
 }
+
+// TestUnpackerOwnedFiles checks that the unpacker gathers the files the
+// package managers own, sorted, and that an unmanaged system owns none.
+func TestUnpackerOwnedFiles(t *testing.T) {
+	t.Parallel()
+	u := NewUnpacker()
+
+	paths, err := u.OwnedFiles(t.Context(), &LocalSystem{Root: "rpm/testdata/rhel8-libuuid"})
+	require.NoError(t, err)
+	require.Len(t, paths, 5)
+	assert.IsIncreasing(t, paths)
+	assert.Contains(t, paths, "/usr/lib64/libuuid.so.1.3.0")
+
+	none, err := u.OwnedFiles(t.Context(), &LocalSystem{Root: t.TempDir()})
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	_, err = u.OwnedFiles(t.Context(), nil)
+	require.Error(t, err)
+}
