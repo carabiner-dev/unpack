@@ -41,3 +41,15 @@ type FileOwner interface {
 	// database that records no file lists returns none either.
 	OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error)
 }
+
+// DistributionOwner is implemented by the FileOwner decomposers whose
+// package manager installs the distribution itself (dpkg, apk, rpm), as
+// opposed to the software of one language installed on top of it (pip,
+// Composer). Only the former can say that a file in a system directory
+// belongs to no package.
+type DistributionOwner interface {
+	FileOwner
+
+	// OwnsDistribution marks the decomposer; it does nothing.
+	OwnsDistribution()
+}

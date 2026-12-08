@@ -116,13 +116,36 @@ func (u *Unpacker) Extractions(_ context.Context, subject api.DecomposableSubjec
 	return extractions, nil
 }
 
-// OwnedFiles returns the path of every file the system's package managers
-// installed, sorted and without duplicates, as the decomposers that
-// implement FileOwner report them: absolute, and not resolved against the
-// system's symlinks. It is empty for a system no package manager manages
-// and for one whose databases record no file lists. A decomposer that fails
-// does not stop the others; its error is returned with their paths.
-func (u *Unpacker) OwnedFiles(_ context.Context, subject api.DecomposableSubject) ([]string, error) {
+// FileOwnership is what the package managers of a system say they
+// installed.
+type FileOwnership struct {
+	// Files is the path of every file a package manager installed, sorted
+	// and without duplicates, as the decomposers that implement FileOwner
+	// report them: absolute, and not resolved against the system's
+	// symlinks. It is empty for a system no package manager manages and
+	// for one whose databases record no file lists.
+	Files []string
+
+	// Distribution reports whether the files of the distribution itself
+	// are among them: a DistributionOwner listed some. Where it is false,
+	// Files holds at most what language package managers installed, and
+	// says nothing about the rest of the system.
+	Distribution bool
+}
+
+// OwnedFiles returns the Files of the system's FileOwnership.
+func (u *Unpacker) OwnedFiles(ctx context.Context, subject api.DecomposableSubject) ([]string, error) {
+	ownership, err := u.FileOwnership(ctx, subject)
+	if ownership == nil {
+		return nil, err
+	}
+	return ownership.Files, err
+}
+
+// FileOwnership asks the decomposers that implement FileOwner which files
+// their package managers installed. A decomposer that fails does not stop
+// the others; its error is returned with what they reported.
+func (u *Unpacker) FileOwnership(_ context.Context, subject api.DecomposableSubject) (*FileOwnership, error) {
 	if subject == nil {
 		return nil, fmt.Errorf("system unpacker received a nil subject")
 	}
@@ -138,7 +161,7 @@ func (u *Unpacker) OwnedFiles(_ context.Context, subject api.DecomposableSubject
 		return nil, fmt.Errorf("opening system filesystem: %w", err)
 	}
 
-	var paths []string
+	ownership := &FileOwnership{}
 	var errs []error
 	for name, d := range u.decomposers {
 		owner, ok := d.(FileOwner)
@@ -150,10 +173,14 @@ func (u *Unpacker) OwnedFiles(_ context.Context, subject api.DecomposableSubject
 			errs = append(errs, fmt.Errorf("decomposer %q: %w", name, err))
 			continue
 		}
-		paths = append(paths, owned...)
+		ownership.Files = append(ownership.Files, owned...)
+		if _, ok := d.(DistributionOwner); ok && len(owned) > 0 {
+			ownership.Distribution = true
+		}
 	}
-	slices.Sort(paths)
-	return slices.Compact(paths), errors.Join(errs...)
+	slices.Sort(ownership.Files)
+	ownership.Files = slices.Compact(ownership.Files)
+	return ownership, errors.Join(errs...)
 }
 
 // RegisterDecomposer adds a decomposer to the unpacker. The decomposer must

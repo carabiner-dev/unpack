@@ -6,6 +6,7 @@ package python
 import (
 	"os"
 	"testing"
+	"testing/fstest"
 
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,33 @@ func TestExtractFromFSIncludeFiles(t *testing.T) {
 		}
 	}
 	require.NotZero(t, files)
+}
+
+// TestOwnedFiles checks the files the installed distributions own: RECORD
+// paths resolved from site-packages, the ones that climb out of it
+// included.
+func TestOwnedFiles(t *testing.T) {
+	t.Parallel()
+
+	paths, err := New().OwnedFiles(os.DirFS(fixture), nil)
+	require.NoError(t, err)
+	require.Contains(t, paths, "/lib/python3.12/site-packages/PySocks-1.7.1.dist-info/METADATA")
+
+	paths, err = New().OwnedFiles(fstest.MapFS{
+		"usr/local/lib/python3.12/site-packages/tool-1.0.dist-info/METADATA": &fstest.MapFile{
+			Data: []byte("Metadata-Version: 2.1\nName: tool\nVersion: 1.0\n"),
+		},
+		"usr/local/lib/python3.12/site-packages/tool-1.0.dist-info/RECORD": &fstest.MapFile{
+			Data: []byte("../../../bin/tool,sha256=abc,10\ntool/__init__.py,sha256=def,0\n"),
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"/usr/local/bin/tool",
+		"/usr/local/lib/python3.12/site-packages/tool/__init__.py",
+	}, paths)
+
+	none, err := New().OwnedFiles(fstest.MapFS{}, nil)
+	require.NoError(t, err)
+	require.Empty(t, none)
 }

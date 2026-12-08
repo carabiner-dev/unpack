@@ -413,6 +413,10 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 	return &defaultOptions
 }
 
+// OwnsDistribution marks the decomposer as reading the package manager the
+// distribution itself is installed with.
+func (d *Decomposer) OwnsDistribution() {}
+
 var _ api.ContextReporter = (*Decomposer)(nil)
 
 // GenerationContext says in what context the decomposer's data is read:

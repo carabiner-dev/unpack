@@ -96,18 +96,22 @@ source tree. A caller can always override the default:
 An executable that an installed package owns is inventoried by the system
 decomposers, and reporting a distro-shipped Go tool as an artifact with
 its own SBOM would double count it. So inside an image the unpacker leaves
-out, by default, every file the package manager installed (the deb, apk
-and rpm databases list them) and probes the rest, wherever it is: a binary
-copied into `/usr/bin` is found, one a package installed in `/opt` is not.
-A path the database records through a linked directory, such as `/bin` on
-a distribution that links it to `/usr/bin`, is matched where the file is.
+out, by default, every file a package manager installed: those the deb,
+apk and rpm databases list, those in the `RECORD` of a Python
+distribution, such as an executable pip put in `/usr/local/bin`, and what
+is in the directory of a Composer package. It probes the rest, wherever
+it is: a binary copied into `/usr/bin` is found, one a package installed
+in `/opt` is not. A path the database records through a linked directory,
+such as `/bin` on a distribution that links it to `/usr/bin`, is matched
+where the file is.
 
-Where the package manager records no file lists, or there is none, and
-inside a system root, the unpacker skips the distribution's own
-directories instead (`artifact.DefaultSystemSkips`: `/bin`, `/usr/bin`,
-`/usr/lib`, `/usr/share`, `/etc`, `/var`, `/proc`, ...) and covers where
-applications are installed: `/app`, `/opt`, `/usr/local`, `/home`, the
-root, and anything else.
+Where the distribution's package manager records no file lists, or there
+is none, and inside a system root, the unpacker also skips the
+distribution's own directories (`artifact.DefaultSystemSkips`: `/bin`,
+`/usr/bin`, `/usr/lib`, `/usr/share`, `/etc`, `/var`, `/proc`, ...) and
+covers where applications are installed: `/app`, `/opt`, `/usr/local`,
+`/home`, the root, and anything else. The files pip and Composer installed
+are still left out.
 
 `--skip-path` narrows the scan further with gitignore-style patterns and
 `--scan-system-dirs` opens it up to everything, the packages' files

@@ -121,3 +121,25 @@ func TestUnpackerOwnedFiles(t *testing.T) {
 	_, err = u.OwnedFiles(t.Context(), nil)
 	require.Error(t, err)
 }
+
+// TestUnpackerFileOwnership checks that the unpacker tells the files of
+// the distribution's package manager from those of a language's.
+func TestUnpackerFileOwnership(t *testing.T) {
+	t.Parallel()
+	u := NewUnpacker()
+
+	distro, err := u.FileOwnership(t.Context(), &LocalSystem{Root: "rpm/testdata/rhel8-libuuid"})
+	require.NoError(t, err)
+	assert.Len(t, distro.Files, 5)
+	assert.True(t, distro.Distribution)
+
+	language, err := u.FileOwnership(t.Context(), &LocalSystem{Root: "../source/python/testdata/sitepackages"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, language.Files)
+	assert.False(t, language.Distribution, "pip does not install the distribution")
+
+	none, err := u.FileOwnership(t.Context(), &LocalSystem{Root: t.TempDir()})
+	require.NoError(t, err)
+	assert.Empty(t, none.Files)
+	assert.False(t, none.Distribution)
+}

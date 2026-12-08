@@ -319,6 +319,25 @@ R:linked
 		dir("opt"), dir("opt/tools"),
 		file("opt/tools/added", bin),
 	)
+	// No distribution package manager, but pip installed an executable
+	// and Composer a package that carries one.
+	const sitePackages = "usr/local/lib/python3.12/site-packages"
+	language, _ := pushImage(t, host, "test/language:v1",
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/added", bin),
+		dir("usr/local"), dir("usr/local/bin"),
+		file("usr/local/bin/piptool", bin),
+		file("usr/local/bin/added", bin),
+		dir("usr/local/lib"), dir("usr/local/lib/python3.12"), dir(sitePackages),
+		dir(sitePackages+"/piptool-1.0.dist-info"),
+		file(sitePackages+"/piptool-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: piptool\nVersion: 1.0\n"),
+		file(sitePackages+"/piptool-1.0.dist-info/RECORD", "../../../bin/piptool,,\n"),
+		dir("app"), dir("app/vendor"), dir("app/vendor/composer"),
+		file("app/vendor/composer/installed.json",
+			`{"packages": [{"name": "acme/tool", "version": "1.0.0", "install-path": "../acme/tool"}]}`),
+		dir("app/vendor/acme"), dir("app/vendor/acme/tool"), dir("app/vendor/acme/tool/bin"),
+		file("app/vendor/acme/tool/bin/tool", bin),
+	)
 
 	artifacts := func(t *testing.T, u *Unpacker, refStr string) []string {
 		t.Helper()
@@ -354,6 +373,15 @@ R:linked
 				"usr/bin/added", "usr/bin/linked", "usr/bin/owned",
 			},
 			artifacts(t, u, managed),
+		)
+	})
+
+	t.Run("language packages only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"usr/local/bin/added"},
+			artifacts(t, NewUnpacker(), language),
+			"what pip and Composer installed is left out, and so are the system directories",
 		)
 	})
 

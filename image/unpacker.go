@@ -77,10 +77,10 @@ type Options struct {
 	ArtifactSkip []string
 
 	// ScanSystemDirs makes the artifact scan cover everything in the
-	// image. By default the scan leaves out what belongs to the
-	// distribution, which the system packages inventory: in an image whose
-	// package manager records the files it installed, those files,
-	// wherever they are; in any other image, the system directories
+	// image. By default the scan leaves out what the system packages
+	// inventory: the files a package manager installed, wherever they
+	// are, and, in an image whose distribution's package manager (dpkg,
+	// apk, rpm) records no files, the system directories as well
 	// (/usr/bin, /usr/lib, ..., see artifact.DefaultSystemSkips).
 	// ArtifactSkip still applies.
 	ScanSystemDirs bool
@@ -355,11 +355,11 @@ func (u *Unpacker) extractImage(ctx context.Context, refStr string, nref name.Re
 	if err != nil {
 		return nil, err
 	}
-	owned, err := u.ownedFiles(ctx, fsys)
+	owned, distribution, err := u.ownedFiles(ctx, fsys)
 	if err != nil {
 		return nil, err
 	}
-	artifactLists, err := u.extractArtifacts(ctx, fsys, owned)
+	artifactLists, err := u.extractArtifacts(ctx, fsys, owned, distribution)
 	if err != nil {
 		return nil, err
 	}
@@ -441,35 +441,37 @@ func (u *Unpacker) extractSystemPackages(ctx context.Context, fsys fs.FS) ([]*ap
 	return lists, nil
 }
 
-// ownedFiles returns the files the image's package manager installed, as
+// ownedFiles returns the files the image's package managers installed, as
 // paths relative to the image root, for the artifact scan to leave out. A
 // database records a path as the package ships it, which on a system that
 // links directories together (/bin to /usr/bin, say) is not where the file
 // is in the squashed filesystem, so the directory of each path is resolved
 // through the image's symlinks. The set is empty when the image has no
-// package manager or its database records no files, and nil when the scan
-// has no use for it.
-func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (map[string]struct{}, error) {
+// package manager or its databases record no files, and nil when the scan
+// has no use for it. distribution says whether the distribution's own
+// package manager listed its files, as opposed to those of a language
+// only.
+func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (owned map[string]struct{}, distribution bool, err error) {
 	if u.Options.SkipArtifacts || u.Options.ScanSystemDirs {
-		return nil, nil
+		return nil, false, nil
 	}
 	subject := &system.Filesystem{FS: fsys}
 	unpacker, err := api.UnpackerFor(subject)
 	if err != nil {
-		return nil, fmt.Errorf("locating system unpacker: %w", err)
+		return nil, false, fmt.Errorf("locating system unpacker: %w", err)
 	}
 	su, ok := unpacker.(*system.Unpacker)
 	if !ok {
-		return nil, nil
+		return nil, false, nil
 	}
-	paths, err := su.OwnedFiles(ctx, subject)
+	ownership, err := su.FileOwnership(ctx, subject)
 	if err != nil {
-		return nil, fmt.Errorf("listing the files of system packages: %w", err)
+		return nil, false, fmt.Errorf("listing the files of system packages: %w", err)
 	}
 
 	tfs, _ := fsys.(*tarFS) //nolint:errcheck // any other filesystem is taken as it is
-	owned := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
+	owned = make(map[string]struct{}, len(ownership.Files))
+	for _, p := range ownership.Files {
 		rel := path.Clean(strings.TrimPrefix(p, "/"))
 		if rel == "." || !fs.ValidPath(rel) {
 			continue
@@ -481,16 +483,19 @@ func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (map[string]struc
 		}
 		owned[rel] = struct{}{}
 	}
-	return owned, nil
+	return owned, ownership.Distribution, nil
 }
 
 // extractArtifacts routes the squashed filesystem to the artifact unpacker
 // through the registry. The unpacker runs with its own defaults for images,
 // adjusted by the options: the master switch, the per-decomposer overrides,
-// the skip list and the networking level. When the package manager says
-// which files it installed (owned is not empty), the scan leaves those out
-// and covers the rest of the image, the system directories included.
-func (u *Unpacker) extractArtifacts(ctx context.Context, fsys fs.FS, owned map[string]struct{}) ([]*api.Extraction, error) {
+// the skip list and the networking level. The scan leaves out the files a
+// package manager installed (owned). When the distribution's own package
+// manager is among those that listed them, it covers the rest of the
+// image, the system directories included.
+func (u *Unpacker) extractArtifacts(
+	ctx context.Context, fsys fs.FS, owned map[string]struct{}, distribution bool,
+) ([]*api.Extraction, error) {
 	if u.Options.SkipArtifacts {
 		return nil, nil
 	}
@@ -502,7 +507,7 @@ func (u *Unpacker) extractArtifacts(ctx context.Context, fsys fs.FS, owned map[s
 	if au, ok := unpacker.(*artifact.Unpacker); ok {
 		opts := au.DefaultsFor(SubjectType)
 		maps.Copy(opts.Decomposers, u.Options.ArtifactDecomposers)
-		if u.Options.ScanSystemDirs || len(owned) > 0 {
+		if u.Options.ScanSystemDirs || distribution {
 			opts.Skip = nil
 		}
 		opts.SkipFiles = owned

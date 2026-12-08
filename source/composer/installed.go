@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 
 	"github.com/protobom/protobom/pkg/sbom"
@@ -70,6 +71,28 @@ func ParseInstalledJSON(data []byte) (*ComposerLock, error) {
 // filesystem and returns their merged graph, or (nil, nil) when the
 // filesystem holds none.
 func ExtractInstalled(fsys fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, error) {
+	locations, err := installedLocations(fsys)
+	if err != nil {
+		return nil, err
+	}
+	if len(locations) == 0 {
+		return nil, nil
+	}
+
+	merged := sbom.NewNodeList()
+	for _, location := range locations {
+		nl, err := extractVendor(fsys, location, opts)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", location, err)
+		}
+		merged.Add(nl)
+	}
+	return merged, nil
+}
+
+// installedLocations finds the installed.json of every vendor directory on
+// a filesystem, sorted.
+func installedLocations(fsys fs.FS) ([]string, error) {
 	locations := []string{}
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -84,20 +107,62 @@ func ExtractInstalled(fsys fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, 
 	if err != nil {
 		return nil, err
 	}
-	if len(locations) == 0 {
-		return nil, nil
-	}
 	sort.Strings(locations)
+	return locations, nil
+}
 
-	merged := sbom.NewNodeList()
+// InstalledFiles returns the files of every package installed in the
+// vendor directories of a filesystem, as absolute paths ("/app/vendor/
+// psr/log/src/LoggerInterface.php"). Composer keeps no list of them: a
+// package owns what is in the directory it was installed in, which
+// installed.json names or, as Composer 1 wrote it, is the package's name
+// under the vendor directory. Returns nil when the filesystem holds no
+// Composer.
+func InstalledFiles(fsys fs.FS) ([]string, error) {
+	locations, err := installedLocations(fsys)
+	if err != nil {
+		return nil, err
+	}
+
+	var files []string
 	for _, location := range locations {
-		nl, err := extractVendor(fsys, location, opts)
+		data, err := fs.ReadFile(fsys, location)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", location, err)
 		}
-		merged.Add(nl)
+		lock, err := ParseInstalledJSON(data)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", location, err)
+		}
+
+		composerDir := path.Dir(location)
+		for _, pkg := range slices.Concat(lock.Packages, lock.PackagesDev) {
+			dir := path.Join(composerDir, pkg.InstallPath)
+			if pkg.InstallPath == "" {
+				dir = path.Join(path.Dir(composerDir), pkg.Name)
+			}
+			// A path that leaves the filesystem, or the vendor directory's
+			// own bookkeeping, is not a package's directory.
+			if !fs.ValidPath(dir) || dir == "." || dir == composerDir {
+				continue
+			}
+			// A directory that is not there, or that cannot be read, holds
+			// no files to list.
+			err := fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil //nolint:nilerr // deliberate: list what is readable
+				}
+				if d.Type().IsRegular() {
+					files = append(files, "/"+p)
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("listing the files of %s: %w", pkg.Name, err)
+			}
+		}
 	}
-	return merged, nil
+	return files, nil
 }
 
 // extractVendor builds the graph of one vendor directory.
