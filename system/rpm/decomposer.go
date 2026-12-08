@@ -88,7 +88,28 @@ func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*
 	if err != nil || !found {
 		return nil, err
 	}
+	return nodeList(source, pkgs, opts)
+}
 
+// ExtractWithPackageFiles returns what ExtractFromFS and PackageFiles
+// return from one read of the database, which is copied out of the
+// filesystem to be opened.
+func (d *Decomposer) ExtractWithPackageFiles(
+	source fs.FS, opts *api.DecomposerOptions,
+) (*sbom.NodeList, *api.PackageFiles, error) {
+	pkgs, found, err := d.listPackages(source, opts)
+	if err != nil || !found {
+		return nil, nil, err
+	}
+	nl, err := nodeList(source, pkgs, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nl, packageFiles(pkgs), nil
+}
+
+// nodeList builds the NodeList of the installed packages.
+func nodeList(source fs.FS, pkgs []*rpmdb.PackageInfo, opts *api.DecomposerOptions) (*sbom.NodeList, error) {
 	// os-release feeds the purl namespace and the distro= qualifier. If it's
 	// missing we still emit purls, just without distro information.
 	osr, err := osrelease.Read(source)
@@ -314,7 +335,11 @@ func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*a
 	if err != nil || !found {
 		return nil, err
 	}
+	return packageFiles(pkgs), nil
+}
 
+// packageFiles lists the files of the packages.
+func packageFiles(pkgs []*rpmdb.PackageInfo) *api.PackageFiles {
 	files := &api.PackageFiles{Complete: true}
 	for _, p := range pkgs {
 		for i, base := range p.BaseNames {
@@ -324,7 +349,7 @@ func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*a
 			files.Files = append(files.Files, filePath(p, i, base))
 		}
 	}
-	return files, nil
+	return files
 }
 
 var _ api.ContextReporter = (*Decomposer)(nil)

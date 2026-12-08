@@ -56,3 +56,15 @@ type DistributionOwner interface {
 	// (nil, nil) when the decomposer's database is not present.
 	PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error)
 }
+
+// PackageFilesExtractor is implemented by the DistributionOwner
+// decomposers that return the packages and their files from one read of
+// the database, for those whose database is costly to open, as rpm's is:
+// it is copied out of the filesystem first.
+type PackageFilesExtractor interface {
+	DistributionOwner
+
+	// ExtractWithPackageFiles returns what ExtractFromFS and PackageFiles
+	// return, both nil when the decomposer's database is not present.
+	ExtractWithPackageFiles(source fs.FS, opts *api.DecomposerOptions) (*sbom.NodeList, *api.PackageFiles, error)
+}

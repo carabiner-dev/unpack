@@ -358,14 +358,11 @@ func (u *Unpacker) extractImage(ctx context.Context, refStr string, nref name.Re
 	}
 	defer cleanup() //nolint:errcheck // best-effort temp cleanup
 
-	pkgLists, err := u.extractSystemPackages(ctx, fsys)
+	pkgLists, ownership, err := u.extractSystemPackages(ctx, fsys)
 	if err != nil {
 		return nil, err
 	}
-	owned, distribution, err := u.ownedFiles(ctx, fsys)
-	if err != nil {
-		return nil, err
-	}
+	owned, distribution := ownedFiles(fsys, ownership)
 	artifactLists, err := u.extractArtifacts(ctx, fsys, owned, distribution)
 	if err != nil {
 		return nil, err
@@ -430,22 +427,35 @@ func recordLayers(nl *sbom.NodeList, image *sbom.Node, img v1.Image) error {
 }
 
 // extractSystemPackages routes the squashed filesystem to the SystemPackages
-// unpacker through the registry, passing down the files option.
-func (u *Unpacker) extractSystemPackages(ctx context.Context, fsys fs.FS) ([]*api.Extraction, error) {
+// unpacker through the registry, passing down the files option. When the
+// artifact scan is to leave out the files of the packages, it also returns
+// which those are, read in the same pass; the ownership is nil otherwise.
+func (u *Unpacker) extractSystemPackages(
+	ctx context.Context, fsys fs.FS,
+) ([]*api.Extraction, *system.FileOwnership, error) {
 	subject := &system.Filesystem{FS: fsys}
 	unpacker, err := api.UnpackerFor(subject)
 	if err != nil {
-		return nil, fmt.Errorf("locating system unpacker: %w", err)
+		return nil, nil, fmt.Errorf("locating system unpacker: %w", err)
 	}
-	if su, ok := unpacker.(*system.Unpacker); ok {
+	su, ok := unpacker.(*system.Unpacker)
+	if ok {
 		su.Options.IncludeFiles = u.Options.IncludeFiles
 	}
 
-	lists, err := api.Extractions(ctx, unpacker, subject)
-	if err != nil {
-		return nil, fmt.Errorf("extracting system packages: %w", err)
+	if !ok || u.Options.SkipArtifacts || u.Options.ScanSystemDirs {
+		lists, err := api.Extractions(ctx, unpacker, subject)
+		if err != nil {
+			return nil, nil, fmt.Errorf("extracting system packages: %w", err)
+		}
+		return lists, nil, nil
 	}
-	return lists, nil
+
+	lists, ownership, err := su.ExtractionsWithOwnership(ctx, subject)
+	if err != nil {
+		return nil, nil, fmt.Errorf("extracting system packages: %w", err)
+	}
+	return lists, ownership, nil
 }
 
 // ownedFiles returns the files the image's package managers installed, as
@@ -454,25 +464,13 @@ func (u *Unpacker) extractSystemPackages(ctx context.Context, fsys fs.FS) ([]*ap
 // links directories together (/bin to /usr/bin, say) is not where the file
 // is in the squashed filesystem, so the directory of each path is resolved
 // through the image's symlinks. The set is empty when the image has no
-// package manager or its databases record no files, and nil when the scan
-// has no use for it. distribution says whether the distribution's own
-// package manager listed the files of every package it installed.
-func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (owned map[string]struct{}, distribution bool, err error) {
-	if u.Options.SkipArtifacts || u.Options.ScanSystemDirs {
-		return nil, false, nil
-	}
-	subject := &system.Filesystem{FS: fsys}
-	unpacker, err := api.UnpackerFor(subject)
-	if err != nil {
-		return nil, false, fmt.Errorf("locating system unpacker: %w", err)
-	}
-	su, ok := unpacker.(*system.Unpacker)
-	if !ok {
-		return nil, false, nil
-	}
-	ownership, err := su.FileOwnership(ctx, subject)
-	if err != nil {
-		return nil, false, fmt.Errorf("listing the files of system packages: %w", err)
+// package manager or its databases record no files, and nil when there is
+// no ownership, which is when the scan has no use for it. distribution
+// says whether the distribution's own package manager listed the files of
+// every package it installed.
+func ownedFiles(fsys fs.FS, ownership *system.FileOwnership) (owned map[string]struct{}, distribution bool) {
+	if ownership == nil {
+		return nil, false
 	}
 
 	tfs, _ := fsys.(*tarFS) //nolint:errcheck // any other filesystem is taken as it is
@@ -489,7 +487,7 @@ func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (owned map[string
 		}
 		owned[rel] = struct{}{}
 	}
-	return owned, ownership.Distribution, nil
+	return owned, ownership.Distribution
 }
 
 // extractArtifacts routes the squashed filesystem to the artifact unpacker

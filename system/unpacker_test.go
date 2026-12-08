@@ -5,6 +5,9 @@ package system
 
 import (
 	"context"
+	"io/fs"
+	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -160,4 +163,57 @@ func TestUnpackerFileOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/usr/bin/tool"}, partial.Files)
 	assert.False(t, partial.Distribution)
+}
+
+// openCounter is a filesystem that counts how many times each path is
+// opened.
+type openCounter struct {
+	fs.FS
+	opens map[string]int
+}
+
+func (c *openCounter) Open(name string) (fs.File, error) {
+	c.opens[name]++
+	return c.FS.Open(name)
+}
+
+// TestUnpackerExtractionsWithOwnership checks that asking for the packages
+// and the files they own together returns what the two separate calls do,
+// from one read of a database that is costly to open.
+func TestUnpackerExtractionsWithOwnership(t *testing.T) {
+	t.Parallel()
+	const root = "rpm/testdata/rhel8-libuuid"
+	u := NewUnpacker()
+
+	counted := &openCounter{FS: os.DirFS(root), opens: map[string]int{}}
+	extractions, ownership, err := u.ExtractionsWithOwnership(t.Context(), &Filesystem{FS: counted})
+	require.NoError(t, err)
+
+	// The rpm database is the one file under var/lib/rpm the decomposer
+	// stages; it was opened once.
+	var dbOpens int
+	for name, n := range counted.opens {
+		if strings.HasPrefix(name, "var/lib/rpm/") || strings.HasPrefix(name, "usr/lib/sysimage/rpm/") {
+			if _, err := fs.Stat(counted.FS, name); err == nil {
+				dbOpens += n
+			}
+		}
+	}
+	assert.Equal(t, 1, dbOpens, "one read serves the packages and their files")
+
+	separate, err := u.Extractions(t.Context(), &LocalSystem{Root: root})
+	require.NoError(t, err)
+	require.Len(t, extractions, len(separate))
+	assert.Len(t, extractions[0].NodeList.GetNodes(), len(separate[0].NodeList.GetNodes()))
+
+	want, err := u.FileOwnership(t.Context(), &LocalSystem{Root: root})
+	require.NoError(t, err)
+	assert.Equal(t, want, ownership)
+	assert.True(t, ownership.Distribution)
+
+	// Asked for one of the two, the other is not returned.
+	pkgs, none, err := u.read(&LocalSystem{Root: root}, true, false)
+	require.NoError(t, err)
+	assert.Len(t, pkgs, 1)
+	assert.Nil(t, none)
 }
