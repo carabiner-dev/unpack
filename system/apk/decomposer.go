@@ -268,6 +268,16 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 // OwnedFiles returns the files the installed packages own, as the apk
 // database lists them. Returns (nil, nil) when no apk database is present.
 func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	files, err := d.PackageFiles(source, opts)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	return files.Files, nil
+}
+
+// PackageFiles returns the files OwnedFiles does. They are always
+// complete: the apk database holds each package's files in its own entry.
+func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error) {
 	dOpts := d.getOptions(opts)
 	locations := dOpts.DBPaths
 	if len(locations) == 0 {
@@ -282,18 +292,14 @@ func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]st
 		return nil, nil
 	}
 
-	var paths []string
+	files := &api.PackageFiles{Complete: true}
 	for _, p := range pkgs {
 		for _, f := range p.Files {
-			paths = append(paths, f.Path)
+			files.Files = append(files.Files, f.Path)
 		}
 	}
-	return paths, nil
+	return files, nil
 }
-
-// OwnsDistribution marks the decomposer as reading the package manager the
-// distribution itself is installed with.
-func (d *Decomposer) OwnsDistribution() {}
 
 var _ api.ContextReporter = (*Decomposer)(nil)
 

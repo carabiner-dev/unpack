@@ -255,8 +255,8 @@ Container image scans run the same probe over the image filesystem, so a Go
 binary in a distroless image shows up with its modules next to the OS
 package inventory. The scan skips the files the package manager installed,
 which belong to the installed packages, and looks at everything else. Where
-the package manager does not say which files are its own, or there is none,
-it skips the distribution's own directories instead, such as `/usr/bin` and
+the package manager lacks the file list of some package, or there is none,
+it also skips the distribution's own directories, such as `/usr/bin` and
 `/usr/lib`, and looks where applications land: `/app`, `/opt`, `/usr/local`,
 the root.
 Use `unpack image --no-artifacts` to skip the scan, `--skip-artifact gobinary`

@@ -6,6 +6,7 @@ package system
 import (
 	"context"
 	"testing"
+	"testing/fstest"
 
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/assert"
@@ -142,4 +143,21 @@ func TestUnpackerFileOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none.Files)
 	assert.False(t, none.Distribution)
+
+	// A database that lacks the file list of one of its packages does not
+	// know the distribution's files, though it names some.
+	partial, err := u.FileOwnership(t.Context(), &Filesystem{FS: fstest.MapFS{
+		"var/lib/dpkg/status.d/tool": &fstest.MapFile{
+			Data: []byte("Package: tool\nVersion: 1.0\nArchitecture: all\n"),
+		},
+		"var/lib/dpkg/status.d/tool.md5sums": &fstest.MapFile{
+			Data: []byte("bbc8c6a09a87423a4a4cb43c1c9a9d49  usr/bin/tool\n"),
+		},
+		"var/lib/dpkg/status.d/coreutils": &fstest.MapFile{
+			Data: []byte("Package: coreutils\nVersion: 9.1\nArchitecture: amd64\n"),
+		},
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/usr/bin/tool"}, partial.Files)
+	assert.False(t, partial.Distribution)
 }

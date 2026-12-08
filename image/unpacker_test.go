@@ -339,6 +339,20 @@ R:linked
 		file("app/vendor/acme/tool/bin/tool", bin),
 	)
 
+	// dpkg names two packages and has the file list of one: what the
+	// other installed cannot be told from what the image added.
+	partial, _ := pushImage(t, host, "test/partial:v1",
+		dir("var"), dir("var/lib"), dir("var/lib/dpkg"), dir("var/lib/dpkg/status.d"),
+		file("var/lib/dpkg/status.d/tool", "Package: tool\nVersion: 1.0\nArchitecture: all\n"),
+		file("var/lib/dpkg/status.d/tool.md5sums", "bbc8c6a09a87423a4a4cb43c1c9a9d49  opt/tools/owned\n"),
+		file("var/lib/dpkg/status.d/coreutils", "Package: coreutils\nVersion: 9.1\nArchitecture: amd64\n"),
+		dir("usr"), dir("usr/bin"),
+		file("usr/bin/cat", bin),
+		dir("opt"), dir("opt/tools"),
+		file("opt/tools/owned", bin),
+		file("opt/tools/added", bin),
+	)
+
 	artifacts := func(t *testing.T, u *Unpacker, refStr string) []string {
 		t.Helper()
 		u.Options.Networking = api.NetworkDisabled
@@ -373,6 +387,15 @@ R:linked
 				"usr/bin/added", "usr/bin/linked", "usr/bin/owned",
 			},
 			artifacts(t, u, managed),
+		)
+	})
+
+	t.Run("partial file lists", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t,
+			[]string{"opt/tools/added"},
+			artifacts(t, NewUnpacker(), partial),
+			"the listed file is left out, and so are the system directories",
 		)
 	})
 

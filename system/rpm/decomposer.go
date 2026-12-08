@@ -300,26 +300,32 @@ func (d *Decomposer) listPackages(source fs.FS, opts *api.DecomposerOptions) (pk
 // OwnedFiles returns the files the installed packages own, as the rpm
 // database lists them. Returns (nil, nil) when no rpm database is present.
 func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	files, err := d.PackageFiles(source, opts)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	return files.Files, nil
+}
+
+// PackageFiles returns the files OwnedFiles does. They are always
+// complete: the rpm database holds each package's files in its header.
+func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error) {
 	pkgs, found, err := d.listPackages(source, opts)
 	if err != nil || !found {
 		return nil, err
 	}
 
-	var paths []string
+	files := &api.PackageFiles{Complete: true}
 	for _, p := range pkgs {
 		for i, base := range p.BaseNames {
 			if isDirEntry(p, i) {
 				continue
 			}
-			paths = append(paths, filePath(p, i, base))
+			files.Files = append(files.Files, filePath(p, i, base))
 		}
 	}
-	return paths, nil
+	return files, nil
 }
-
-// OwnsDistribution marks the decomposer as reading the package manager the
-// distribution itself is installed with.
-func (d *Decomposer) OwnsDistribution() {}
 
 var _ api.ContextReporter = (*Decomposer)(nil)
 

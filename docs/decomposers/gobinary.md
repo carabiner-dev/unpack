@@ -105,8 +105,9 @@ in `/opt` is not. A path the database records through a linked directory,
 such as `/bin` on a distribution that links it to `/usr/bin`, is matched
 where the file is.
 
-Where the distribution's package manager records no file lists, or there
-is none, and inside a system root, the unpacker also skips the
+Where the distribution's package manager lacks the file list of any of
+its packages (some images are trimmed down to a few), or there is none,
+and inside a system root, the unpacker also skips the
 distribution's own directories (`artifact.DefaultSystemSkips`: `/bin`,
 `/sbin`, `/lib*`, `/usr/bin`, `/usr/sbin`, `/usr/lib*`, `/usr/include`,
 `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`) and covers where

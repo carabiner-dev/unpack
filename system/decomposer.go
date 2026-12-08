@@ -46,10 +46,13 @@ type FileOwner interface {
 // package manager installs the distribution itself (dpkg, apk, rpm), as
 // opposed to the software of one language installed on top of it (pip,
 // Composer). Only the former can say that a file in a system directory
-// belongs to no package.
+// belongs to no package, and only when it knows the files of every package
+// it installed.
 type DistributionOwner interface {
 	FileOwner
 
-	// OwnsDistribution marks the decomposer; it does nothing.
-	OwnsDistribution()
+	// PackageFiles returns the files OwnedFiles does, saying also whether
+	// the database has the file list of every installed package. Returns
+	// (nil, nil) when the decomposer's database is not present.
+	PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error)
 }

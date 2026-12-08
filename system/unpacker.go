@@ -127,9 +127,11 @@ type FileOwnership struct {
 	Files []string
 
 	// Distribution reports whether the files of the distribution itself
-	// are among them: a DistributionOwner listed some. Where it is false,
-	// Files holds at most what language package managers installed, and
-	// says nothing about the rest of the system.
+	// are among them, all of them: a DistributionOwner listed the files of
+	// every package it installed. A file in a system directory that is
+	// not in Files then belongs to no package. Where it is false, Files
+	// holds what language package managers installed and at most part of
+	// the distribution, and says nothing about the rest of the system.
 	Distribution bool
 }
 
@@ -163,7 +165,22 @@ func (u *Unpacker) FileOwnership(_ context.Context, subject api.DecomposableSubj
 
 	ownership := &FileOwnership{}
 	var errs []error
+	var listed, partial bool
 	for name, d := range u.decomposers {
+		if distro, ok := d.(DistributionOwner); ok {
+			files, err := distro.PackageFiles(src, &api.DecomposerOptions{})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("decomposer %q: %w", name, err))
+				continue
+			}
+			if files == nil {
+				continue
+			}
+			ownership.Files = append(ownership.Files, files.Files...)
+			listed = listed || len(files.Files) > 0
+			partial = partial || !files.Complete
+			continue
+		}
 		owner, ok := d.(FileOwner)
 		if !ok {
 			continue
@@ -174,10 +191,9 @@ func (u *Unpacker) FileOwnership(_ context.Context, subject api.DecomposableSubj
 			continue
 		}
 		ownership.Files = append(ownership.Files, owned...)
-		if _, ok := d.(DistributionOwner); ok && len(owned) > 0 {
-			ownership.Distribution = true
-		}
 	}
+	// A decomposer that failed may be the one that knows the distribution.
+	ownership.Distribution = listed && !partial && len(errs) == 0
 	slices.Sort(ownership.Files)
 	ownership.Files = slices.Compact(ownership.Files)
 	return ownership, errors.Join(errs...)

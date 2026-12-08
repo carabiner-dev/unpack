@@ -111,6 +111,16 @@ func (d *Decomposer) ExtractFromFS(source fs.FS, opts *api.DecomposerOptions) (*
 // database is present. A package whose list is missing, as distroless
 // images ship some, contributes nothing.
 func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]string, error) {
+	files, err := d.PackageFiles(source, opts)
+	if err != nil || files == nil {
+		return nil, err
+	}
+	return files.Files, nil
+}
+
+// PackageFiles returns the files OwnedFiles does. They are complete when
+// every package in the database has its file list beside it.
+func (d *Decomposer) PackageFiles(source fs.FS, opts *api.DecomposerOptions) (*api.PackageFiles, error) {
 	dOpts := d.getOptions(opts)
 	locations := dOpts.DBPaths
 	if len(locations) == 0 {
@@ -126,17 +136,21 @@ func (d *Decomposer) OwnedFiles(source fs.FS, opts *api.DecomposerOptions) ([]st
 	}
 
 	fsrc := newFileSource(source, dbPath, isDir)
-	var paths []string
+	files := &api.PackageFiles{Complete: true}
 	for _, p := range pkgs {
 		entries, err := fsrc.packageFiles(p)
 		if err != nil {
 			return nil, fmt.Errorf("reading the files of %s: %w", p.Name, err)
 		}
+		// A list that is there and names no files is not nil.
+		if entries == nil {
+			files.Complete = false
+		}
 		for _, e := range entries {
-			paths = append(paths, e.path)
+			files.Files = append(files.Files, e.path)
 		}
 	}
-	return paths, nil
+	return files, nil
 }
 
 // readDpkgDB looks for the first dpkg database that exists in source at any
@@ -412,10 +426,6 @@ func (d *Decomposer) getOptions(opts *api.DecomposerOptions) *Options {
 	}
 	return &defaultOptions
 }
-
-// OwnsDistribution marks the decomposer as reading the package manager the
-// distribution itself is installed with.
-func (d *Decomposer) OwnsDistribution() {}
 
 var _ api.ContextReporter = (*Decomposer)(nil)
 

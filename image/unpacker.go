@@ -80,8 +80,9 @@ type Options struct {
 	// image. By default the scan leaves out what the system packages
 	// inventory: the files a package manager installed, wherever they
 	// are, and, in an image whose distribution's package manager (dpkg,
-	// apk, rpm) records no files, the system directories as well
-	// (/usr/bin, /usr/lib, ..., see artifact.DefaultSystemSkips).
+	// apk, rpm) does not have the file list of every package it
+	// installed, the system directories as well (/usr/bin, /usr/lib,
+	// ..., see artifact.DefaultSystemSkips).
 	// ArtifactSkip still applies.
 	ScanSystemDirs bool
 
@@ -449,8 +450,7 @@ func (u *Unpacker) extractSystemPackages(ctx context.Context, fsys fs.FS) ([]*ap
 // through the image's symlinks. The set is empty when the image has no
 // package manager or its databases record no files, and nil when the scan
 // has no use for it. distribution says whether the distribution's own
-// package manager listed its files, as opposed to those of a language
-// only.
+// package manager listed the files of every package it installed.
 func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (owned map[string]struct{}, distribution bool, err error) {
 	if u.Options.SkipArtifacts || u.Options.ScanSystemDirs {
 		return nil, false, nil
@@ -491,7 +491,7 @@ func (u *Unpacker) ownedFiles(ctx context.Context, fsys fs.FS) (owned map[string
 // adjusted by the options: the master switch, the per-decomposer overrides,
 // the skip list and the networking level. The scan leaves out the files a
 // package manager installed (owned). When the distribution's own package
-// manager is among those that listed them, it covers the rest of the
+// manager listed the files of all its packages, it covers the rest of the
 // image, the system directories included.
 func (u *Unpacker) extractArtifacts(
 	ctx context.Context, fsys fs.FS, owned map[string]struct{}, distribution bool,
