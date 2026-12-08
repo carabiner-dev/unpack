@@ -93,7 +93,8 @@ also leaves out the distribution's own directories (/usr/bin, /usr/lib,
 anything from (one written in C, say) is added as a file with its hashes,
 so that software no package accounts for is at least listed. Use
 --no-artifacts to skip the scan, --skip-artifact to
-leave out one kind of artifact, --skip-path to leave out more paths, and
+leave out one kind of artifact, --skip-path to leave out more paths,
+--no-unclaimed to leave out the programs it cannot read, and
 --scan-system-dirs to scan everything.
 
 For a single-arch image the result is the image at the top with its packages
@@ -133,6 +134,7 @@ Usage patterns:
 			unpacker.Options.ArtifactDecomposers = opts.Decomposers()
 			unpacker.Options.ArtifactSkip = opts.SkipPaths
 			unpacker.Options.ScanSystemDirs = opts.ScanSystemDirs
+			unpacker.Options.SkipUnclaimed = opts.NoUnclaimed
 			unpacker.Options.Networking = networkLevel(opts.Networking)
 
 			extractions, err := unpacker.Extractions(cmd.Context(), &image.Reference{Ref: opts.Reference})

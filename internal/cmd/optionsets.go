@@ -185,6 +185,11 @@ type artifactOptions struct {
 	// default: the files of the installed packages, or the system
 	// directories where the package manager does not list them.
 	ScanSystemDirs bool
+
+	// NoUnclaimed leaves out the programs a whole-system scan finds that
+	// no artifact decomposer can read, which it records as files by
+	// default.
+	NoUnclaimed bool
 }
 
 var _ command.OptionsSet = (*artifactOptions)(nil)
@@ -210,6 +215,10 @@ func (ao *artifactOptions) Config() *command.OptionsSetConfig {
 					Long: "scan-system-dirs",
 					Help: "also scan what is skipped by default: the files of the installed packages, or the system directories (/usr/bin, /usr/lib, /etc, ...) where the package manager does not list them",
 				},
+				"no-unclaimed": {
+					Long: "no-unclaimed",
+					Help: "do not record the programs the scan finds that no artifact decomposer can read (e.g. a C executable), which are listed as files by default",
+				},
 			},
 		}
 	}
@@ -217,14 +226,17 @@ func (ao *artifactOptions) Config() *command.OptionsSetConfig {
 }
 
 // AddFlags adds the artifact flags to a command that scans a whole system
-// as part of a bigger job: the master switch, the default-skip override
-// and the flags every scan has.
+// as part of a bigger job: the master switch, the default-skip override,
+// the switch for unclaimed programs and the flags every scan has.
 func (ao *artifactOptions) AddFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().BoolVar(
 		&ao.NoArtifacts, ao.Config().LongFlag("no-artifacts"), false, ao.Config().HelpText("no-artifacts"),
 	)
 	cmd.PersistentFlags().BoolVar(
 		&ao.ScanSystemDirs, ao.Config().LongFlag("scan-system-dirs"), false, ao.Config().HelpText("scan-system-dirs"),
+	)
+	cmd.PersistentFlags().BoolVar(
+		&ao.NoUnclaimed, ao.Config().LongFlag("no-unclaimed"), false, ao.Config().HelpText("no-unclaimed"),
 	)
 	ao.AddScanFlags(cmd)
 }

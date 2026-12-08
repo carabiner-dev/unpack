@@ -26,6 +26,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/carabiner-dev/unpack/internal/testbin"
 )
 
 func TestFormatOptionsValidate(t *testing.T) {
@@ -105,9 +107,12 @@ R:ld-musl-x86_64.so.1
 Z:Q1HDbpApgJLhKPJN6IjaA7wJ3Oa4o=
 `
 
+// cmdTestFile is a file to add to the image pushCmdTestImage builds.
+type cmdTestFile struct{ name, content string }
+
 // pushCmdTestImage pushes a minimal apk-carrying image to an in-memory
-// registry and returns its reference.
-func pushCmdTestImage(t *testing.T) string {
+// registry, with the extra files the test adds, and returns its reference.
+func pushCmdTestImage(t *testing.T, extra ...cmdTestFile) string {
 	t.Helper()
 
 	srv := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
@@ -118,10 +123,10 @@ func pushCmdTestImage(t *testing.T) string {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for _, e := range []struct{ name, content string }{
+	for _, e := range append([]cmdTestFile{
 		{"lib/apk/db/installed", imageTestDB},
 		{"etc/os-release", "ID=alpine\nVERSION_ID=3.24.0\n"},
-	} {
+	}, extra...) {
 		require.NoError(t, tw.WriteHeader(&tar.Header{
 			Name: e.name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(e.content)),
 		}))
@@ -189,6 +194,35 @@ func TestImageCommandFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "/lib/ld-musl-x86_64.so.1",
 		"the package file list should be in the SBOM")
+}
+
+// TestImageCommandNoUnclaimed verifies --no-unclaimed flows through to the
+// artifact scan: a program no decomposer reads is listed as a file unless
+// the flag is given.
+func TestImageCommandNoUnclaimed(t *testing.T) {
+	commandLineOpts.logLevel = "info"
+	exe, _ := testbin.Build(t)
+	bin, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	refStr := pushCmdTestImage(t, cmdTestFile{"opt/tool", string(bin)})
+
+	// With its decomposer skipped, the Go binary is a program nothing
+	// reads.
+	scan := func(t *testing.T, flags ...string) string {
+		t.Helper()
+		outPath := filepath.Join(t.TempDir(), "image.spdx.json")
+		root := &cobra.Command{Use: "test"}
+		addImage(root)
+		args := append([]string{"image", "--skip-artifact", "gobinary", "-f", "spdx", "-o", outPath}, flags...)
+		root.SetArgs(append(args, refStr))
+		require.NoError(t, root.Execute())
+		data, err := os.ReadFile(outPath)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	assert.Contains(t, scan(t), "opt/tool", "an unclaimed program is listed by default")
+	assert.NotContains(t, scan(t, "--no-unclaimed"), "opt/tool")
 }
 
 func TestImageCommandNeedsReference(t *testing.T) {

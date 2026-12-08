@@ -262,7 +262,8 @@ the root. An executable the scan can read nothing from, such as a C program,
 is listed as a file with its hashes, so that software no package accounts
 for still shows up.
 Use `unpack image --no-artifacts` to skip the scan, `--skip-artifact gobinary`
-to leave out one kind of artifact, `--skip-path` to leave out more paths, and
+to leave out one kind of artifact, `--skip-path` to leave out more paths,
+`--no-unclaimed` to leave out the programs it cannot read, and
 `--scan-system-dirs` to scan everything.
 
 ## Supported Ecosystems
