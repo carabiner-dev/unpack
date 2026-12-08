@@ -4,6 +4,7 @@
 package rpm
 
 import (
+	"database/sql"
 	"os"
 	"testing"
 	"testing/fstest"
@@ -385,4 +386,23 @@ func TestOwnedFiles(t *testing.T) {
 	none, err := d.OwnedFiles(fstest.MapFS{}, nil)
 	require.NoError(t, err)
 	assert.Nil(t, none)
+}
+
+// TestExtractFromFS_SQLiteWithoutDriver checks that a database in SQLite
+// is refused with an error that says what is missing when the program
+// links in no driver to read it, as this test binary does not.
+func TestExtractFromFS_SQLiteWithoutDriver(t *testing.T) {
+	t.Parallel()
+	require.NotContains(t, sql.Drivers(), sqliteDriver, "the test needs a binary without the driver")
+
+	source := fstest.MapFS{
+		"var/lib/rpm/rpmdb.sqlite": &fstest.MapFile{Data: []byte("SQLite format 3\x00")},
+	}
+	d := New()
+
+	_, err := d.ExtractFromFS(source, nil)
+	require.ErrorIs(t, err, ErrNoSQLiteDriver)
+
+	_, err = d.PackageFiles(source, nil)
+	require.ErrorIs(t, err, ErrNoSQLiteDriver)
 }

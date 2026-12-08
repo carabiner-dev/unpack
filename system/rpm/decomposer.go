@@ -3,15 +3,25 @@
 
 // Package rpm implements a SystemDecomposer that reads the installed-package
 // database used by RPM-based distributions (RHEL, Fedora, openSUSE, ...).
+//
+// Recent distributions (RHEL 9, Fedora 33 and later) keep the database in
+// SQLite, which is read through database/sql with the driver named
+// "sqlite". This package links none in: a program can only hold one driver
+// of that name, and which one is the program's to say. A program that is to
+// read those databases imports one, modernc.org/sqlite or
+// github.com/glebarez/go-sqlite, as the unpack command does; without one
+// such a database fails to read with ErrNoSQLiteDriver.
 package rpm
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,6 +45,18 @@ var rpmDBLocations = []string{
 	"usr/lib/sysimage/rpm/Packages.db",  // ndb
 	"usr/lib/sysimage/rpm/Packages",     // bdb
 }
+
+// sqliteDriver is the name of the database/sql driver SQLite databases are
+// opened with.
+const sqliteDriver = "sqlite"
+
+// ErrNoSQLiteDriver is returned for an RPM database in SQLite when the
+// program has no database/sql driver named "sqlite" linked in to read it
+// with. See the package documentation.
+var ErrNoSQLiteDriver = errors.New(
+	`rpm database is in SQLite and no database/sql driver named "sqlite" is linked in ` +
+		`(import modernc.org/sqlite or github.com/glebarez/go-sqlite)`,
+)
 
 // virtualPackages are entries in the RPM database that don't represent real
 // software and are filtered out of the resulting NodeList.
@@ -304,6 +326,12 @@ func (d *Decomposer) listPackages(source fs.FS, opts *api.DecomposerOptions) (pk
 		return nil, false, nil
 	}
 	defer cleanup() //nolint:errcheck // best-effort temp dir cleanup
+
+	// Without a driver the database opens and then fails at the first
+	// query, saying only that the driver is unknown.
+	if strings.HasSuffix(dbPath, ".sqlite") && !slices.Contains(sql.Drivers(), sqliteDriver) {
+		return nil, false, ErrNoSQLiteDriver
+	}
 
 	db, err := rpmdb.Open(dbPath)
 	if err != nil {
