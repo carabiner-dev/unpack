@@ -116,7 +116,9 @@ root, and anything else. That includes directories a distribution
 installs into as well, because applications are put there too:
 `/usr/src` (`/usr/src/app`), `/usr/share` (`/usr/share/<product>`),
 `/usr/libexec` and `/var` (`/var/task`, `/var/www`). The files pip and
-Composer installed are still left out.
+Composer installed are still left out. In a Windows image, which has no
+package manager, the system is `Files/Windows` and `UtilityVM`, and the
+rest of the volume is scanned.
 
 `--skip-path` narrows the scan further with gitignore-style patterns and
 `--scan-system-dirs` opens it up to everything, the packages' files
@@ -126,7 +128,8 @@ An executable the scan reaches that no decomposer claims (a C program, a
 Go binary built without module information, one whose decomposer was
 switched off) is still recorded inside an image: a file node with its
 path and hashes and no package graph below it. Shared libraries, object
-files, scripts and other files are not. `SkipUnclaimed` on the image unpacker turns that off.
+files, scripts and other files are not. `--no-unclaimed`, or `SkipUnclaimed` on the image unpacker,
+turns that off.
 `unpack artifact PATH` skips nothing: the user pointed at the path.
 
 ## Options
