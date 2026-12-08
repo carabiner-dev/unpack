@@ -7,7 +7,7 @@ require (
 	github.com/carabiner-dev/command v0.3.4
 	github.com/carabiner-dev/core v0.0.0-20261021172444-8c8c6fd01bab
 	github.com/carabiner-dev/github v0.2.4
-	github.com/carabiner-dev/hasher v0.2.4
+	github.com/carabiner-dev/hasher v0.3.0
 	github.com/carabiner-dev/protograph v0.1.0
 	github.com/carabiner-dev/termtable v1.1.1
 	github.com/chainguard-dev/clog v1.8.1
@@ -148,7 +148,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
