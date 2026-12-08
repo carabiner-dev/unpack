@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	intoto "github.com/in-toto/attestation/go/v1"
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -263,6 +264,33 @@ func TestExtractSingleArchArtifacts(t *testing.T) {
 		files, _ := contained(lists[0])
 		require.Len(t, files, 1, "the extra skip removes the tool in /usr/local")
 		assert.Equal(t, "usr/bin/systool", files[0].GetName())
+	})
+
+	t.Run("hash algorithms", func(t *testing.T) {
+		t.Parallel()
+		u := NewUnpacker()
+		u.Options.Networking = api.NetworkDisabled
+		u.Options.ArtifactAlgorithms = []intoto.HashAlgorithm{intoto.AlgorithmSHA256}
+		lists, err := u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.NoError(t, err)
+		require.Len(t, lists, 1)
+
+		files, _ := contained(lists[0])
+		require.Len(t, files, 2)
+		sum := sha256.Sum256(bin)
+		for _, f := range files {
+			assert.Equal(t,
+				map[int32]string{int32(sbom.HashAlgorithm_SHA256): hex.EncodeToString(sum[:])},
+				f.GetHashes(), "%s carries the hashes asked for and no other", f.GetName(),
+			)
+		}
+
+		// One an SBOM cannot carry is refused.
+		u = NewUnpacker()
+		u.Options.Networking = api.NetworkDisabled
+		u.Options.ArtifactAlgorithms = []intoto.HashAlgorithm{intoto.AlgorithmGitBlob}
+		_, err = u.Extract(t.Context(), &Reference{Ref: refStr})
+		require.ErrorContains(t, err, "unsupported hash algorithm")
 	})
 
 	t.Run("skip gobinary", func(t *testing.T) {

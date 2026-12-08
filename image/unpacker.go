@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/google/uuid"
+	intoto "github.com/in-toto/attestation/go/v1"
 	"github.com/protobom/protobom/pkg/sbom"
 	"golang.org/x/sync/errgroup"
 
@@ -81,6 +82,13 @@ type Options struct {
 	// file, with its path and hashes: a program the image carries that no
 	// package accounts for and whose contents nothing describes.
 	SkipUnclaimed bool
+
+	// ArtifactAlgorithms are the hashes computed for each file the
+	// artifact scan records. Empty means artifact.DefaultAlgorithms
+	// (SHA-1, SHA-256 and SHA-512). Set it to leave an algorithm out or
+	// to add one; an algorithm an SBOM cannot carry fails the extraction
+	// (see artifact.Options.Algorithms).
+	ArtifactAlgorithms []intoto.HashAlgorithm
 
 	// ScanSystemDirs makes the artifact scan cover everything in the
 	// image. By default the scan leaves out what the system packages
@@ -519,6 +527,9 @@ func (u *Unpacker) extractArtifacts(
 			opts.RecordUnclaimed = false
 		}
 		opts.Skip = append(opts.Skip, u.Options.ArtifactSkip...)
+		if len(u.Options.ArtifactAlgorithms) > 0 {
+			opts.Algorithms = u.Options.ArtifactAlgorithms
+		}
 		opts.Networking = u.Options.Networking
 		au.Options = opts
 	}
