@@ -139,15 +139,50 @@ func TestUnify(t *testing.T) {
 	require.Len(t, nl.GetNodes(), 8)
 }
 
-// A codebase at the top with several roots keeps them: nothing says
-// which of them is the one at the top.
+// A workspace at the top: the root marked as the codebase's own package
+// is the repository, the members keep their nodes. With none marked,
+// every root is kept.
 func TestUnifyWorkspaceAtTheTop(t *testing.T) {
 	t.Parallel()
-	nl := Unify(testRepository, []CodebaseExtraction{codebaseGraph("rust:.", ".", "one", "two")}).NodeList
+	workspace := codebaseGraph("rust:.", ".", "top", "member")
+	api.MarkCodebaseRoot(workspace.Extraction.NodeList.GetRootNodes()[0])
+	nl := Unify(testRepository, []CodebaseExtraction{workspace}).NodeList
 	roots := nl.GetRootNodes()
+	require.Len(t, roots, 1)
+	root := roots[0]
+	require.Equal(t, []string{"member"}, targets(t, nl, root.GetId(), sbom.Edge_contains))
+	require.Equal(t, []string{"top-lib"}, targets(t, nl, root.GetId(), sbom.Edge_dependsOn))
+	require.Equal(t, []string{"top"}, properties(root, PropertyUnifiedName))
+	// The mark told the root from the members and says nothing more.
+	require.Empty(t, properties(root, api.PropertyCodebaseRoot))
+
+	// The same workspace in a directory below keeps the marked root too.
+	nested := codebaseGraph("rust:tools", "tools", "top", "member")
+	api.MarkCodebaseRoot(nested.Extraction.NodeList.GetRootNodes()[0])
+	nl = Unify(testRepository, []CodebaseExtraction{nested}).NodeList
+	require.Equal(t, []string{"member", "top"}, targets(t, nl, nl.GetRootNodes()[0].GetId(), sbom.Edge_contains))
+
+	// A workspace with no package of its own.
+	nl = Unify(testRepository, []CodebaseExtraction{codebaseGraph("rust:.", ".", "one", "two")}).NodeList
+	roots = nl.GetRootNodes()
 	require.Len(t, roots, 1)
 	require.Equal(t, []string{"one", "two"}, targets(t, nl, roots[0].GetId(), sbom.Edge_contains))
 	require.Empty(t, properties(roots[0], PropertyUnifiedCodebase))
+}
+
+// One codebase with one root is the root: nothing is unified, wherever
+// the codebase is.
+func TestUnifySoleRoot(t *testing.T) {
+	t.Parallel()
+	for _, codebasePath := range []string{".", "backend"} {
+		only := codebaseGraph("golang:"+codebasePath, codebasePath, "example.com/widgets")
+		result := Unify(testRepository, []CodebaseExtraction{only})
+		require.Same(t, only.Extraction, result)
+		roots := result.NodeList.GetRootNodes()
+		require.Len(t, roots, 1)
+		require.Equal(t, "example.com/widgets", roots[0].GetName())
+		require.Empty(t, properties(roots[0], PropertyUnifiedCodebase))
+	}
 }
 
 // Two codebases at the top are both the repository.

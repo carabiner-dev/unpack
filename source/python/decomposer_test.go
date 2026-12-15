@@ -300,6 +300,10 @@ func TestExtractWorkspace(t *testing.T) {
 	require.Contains(t, nl.GetRootElements(), uvws.GetId())
 	require.Contains(t, nl.GetRootElements(), liba.GetId())
 
+	// The package at the top is marked as the project's own.
+	require.True(t, api.IsCodebaseRoot(uvws))
+	require.False(t, api.IsCodebaseRoot(liba))
+
 	// The member edge resolves to the member, exactly once, and the
 	// member keeps its own subtree.
 	require.True(t, hasEdge(nl, sbom.Edge_dependsOn, uvws, liba))

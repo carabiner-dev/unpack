@@ -72,7 +72,12 @@ func (tb *treeBuilder) build() (*sbom.NodeList, error) {
 	// another member depends on is found already made when the walk
 	// reaches it: it is related as it is, and not made a second time.
 	for _, root := range roots {
-		tb.addRoot(root)
+		node := tb.addRoot(root)
+		// Among the packages of a workspace, the one the lock places at
+		// its own directory is the one at the top.
+		if len(roots) > 1 && (root.Source.Virtual == "." || root.Source.Editable == ".") {
+			api.MarkCodebaseRoot(node)
+		}
 	}
 	for _, root := range roots {
 		if err := tb.walkRoot(root); err != nil {
@@ -83,7 +88,7 @@ func (tb *treeBuilder) build() (*sbom.NodeList, error) {
 }
 
 // addRoot builds the node of one of the project's own packages.
-func (tb *treeBuilder) addRoot(root *Package) {
+func (tb *treeBuilder) addRoot(root *Package) *sbom.Node {
 	node := tb.createNode(root)
 	node.PrimaryPurpose = []sbom.Purpose{sbom.Purpose_APPLICATION}
 
@@ -102,6 +107,7 @@ func (tb *treeBuilder) addRoot(root *Package) {
 
 	tb.nl.AddRootNode(node)
 	tb.nodes[keyOf(root)] = node
+	return node
 }
 
 // walkRoot adds everything reachable from one of the project's own

@@ -686,6 +686,12 @@ version = "0.1.0"
 	})
 	require.NoError(t, err)
 
+	// The workspace's manifest describes no package of its own, so no
+	// root is marked as the one at the top.
+	for _, id := range nl.GetRootElements() {
+		require.False(t, api.IsCodebaseRoot(nl.GetNodeByID(id)))
+	}
+
 	// core is a member though app requires it; outside is not one; and
 	// unlisted, which has no manifest here, is required by nothing.
 	require.Equal(t, []string{"app", "core", "unlisted"}, rustRootNames(nl))
@@ -1163,4 +1169,44 @@ func TestCratesIOPacing(t *testing.T) {
 		require.Empty(t, client.FetchAll(packages))
 		require.Equal(t, int32(cratesIOGiveUpAfter), requests.Load())
 	})
+}
+
+// TestWorkspaceRootPackage reads a workspace whose manifest describes a
+// package too: of the roots, that package is marked as the one at the
+// top, and a package that is the only root is not marked at all.
+func TestWorkspaceRootPackage(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	write := func(rel, content string) {
+		path := filepath.Join(tmpDir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	lock := func(packages ...string) string {
+		out := "version = 4\n"
+		for _, name := range packages {
+			out += "\n[[package]]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n"
+		}
+		return out
+	}
+
+	write("ws/Cargo.toml", "[package]\nname = \"top\"\nversion = \"1.0.0\"\n\n[workspace]\nmembers = [\"member\"]\n")
+	write("ws/member/Cargo.toml", "[package]\nname = \"member\"\nversion = \"1.0.0\"\n")
+	write("ws/Cargo.lock", lock("member", "top"))
+
+	nl, err := New().Extract(&api.DecomposerOptions{WorkDir: filepath.Join(tmpDir, "ws"), Networking: api.NetworkDisabled})
+	require.NoError(t, err)
+	require.Len(t, nl.GetRootElements(), 2)
+	for _, id := range nl.GetRootElements() {
+		node := nl.GetNodeByID(id)
+		require.Equal(t, node.GetName() == "top", api.IsCodebaseRoot(node), node.GetName())
+	}
+
+	write("single/Cargo.toml", "[package]\nname = \"top\"\nversion = \"1.0.0\"\n")
+	write("single/Cargo.lock", lock("top"))
+	nl, err = New().Extract(&api.DecomposerOptions{WorkDir: filepath.Join(tmpDir, "single"), Networking: api.NetworkDisabled})
+	require.NoError(t, err)
+	require.Len(t, nl.GetRootElements(), 1)
+	require.False(t, api.IsCodebaseRoot(nl.GetNodeByID(nl.GetRootElements()[0])))
 }

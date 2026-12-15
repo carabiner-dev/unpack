@@ -130,6 +130,10 @@ func TestExtractPnpmWorkspace(t *testing.T) {
 	require.Contains(t, nl.GetRootElements(), root.GetId())
 	require.Contains(t, nl.GetRootElements(), liba.GetId())
 
+	// The importer at the top is marked as the project's own package.
+	require.True(t, api.IsCodebaseRoot(root))
+	require.False(t, api.IsCodebaseRoot(liba))
+
 	// The member keeps its own manifest's identity,
 	require.Equal(t, "0.2.0", liba.GetVersion())
 

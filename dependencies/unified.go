@@ -90,7 +90,12 @@ func (unpacker *Unpacker) UnifiedExtraction(ctx context.Context, dir string, rep
 }
 
 // Unify puts the graphs of a repository's codebases into one, with a
-// single root: the repository at its revision.
+// single root.
+//
+// A tree that holds one codebase with one root is that codebase: its
+// graph is returned as it is, rooted at the codebase. The root turns into
+// the repository at its revision when there is a second root, whether a
+// second codebase brings it or the one codebase is a workspace.
 //
 // A codebase is what the repository is made of, not something it depends
 // on, so where a codebase's root goes is decided by where the codebase
@@ -104,13 +109,19 @@ func (unpacker *Unpacker) UnifiedExtraction(ctx context.Context, dir string, rep
 //   - A codebase below the top keeps its roots, which the repository
 //     contains.
 //
-// A codebase that has several roots (the members of a workspace) keeps
-// them all, wherever it is: nothing says yet which of them, if any, is
-// the one at the top.
+// A codebase that has several roots is a workspace: its own package and
+// the members below it. At the top of the repository, the root its
+// decomposer marked as the codebase's own (api.PropertyCodebaseRoot) is
+// the repository and the members keep their nodes. A workspace with no
+// package of its own has none marked and keeps every root.
 //
 // The codebases are taken in the order of their ids, whatever order they
 // were read in, so the same tree gives the same graph.
 func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extraction {
+	if only := soleRoot(extractions); only != nil {
+		return only
+	}
+
 	extractions = slices.Clone(extractions)
 	slices.SortStableFunc(extractions, func(a, b CodebaseExtraction) int {
 		return strings.Compare(a.Codebase.ID, b.Codebase.ID)
@@ -128,22 +139,25 @@ func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extract
 		result.AddContexts(ce.Extraction.Contexts...)
 		graph := ce.Extraction.NodeList
 		roots := graph.GetRootNodes()
-		blend := ce.Codebase.Path == rootCodebasePath && len(roots) == 1
+		blended := topRoot(ce.Codebase, roots)
 
 		for _, node := range graph.GetNodes() {
-			if blend && node.GetId() == roots[0].GetId() {
+			if blended != nil && node.GetId() == blended.GetId() {
 				continue
 			}
 			unified.AddNode(node)
 		}
-		if blend {
-			blendRoot(root, roots[0], ce.Codebase.ID)
-			addEdgesFrom(unified, graph, roots[0].GetId(), root.GetId())
-			continue
+		if blended != nil {
+			blendRoot(root, blended, ce.Codebase.ID)
+			addEdgesFrom(unified, graph, blended.GetId(), root.GetId())
+		} else {
+			addEdgesFrom(unified, graph, "", "")
 		}
-		addEdgesFrom(unified, graph, "", "")
 		contained := make([]string, 0, len(roots))
 		for _, r := range roots {
+			if r == blended {
+				continue
+			}
 			r.Properties = append(r.Properties, &sbom.Property{Name: PropertyUnifiedCodebase, Data: ce.Codebase.ID})
 			contained = append(contained, r.GetId())
 		}
@@ -154,9 +168,46 @@ func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extract
 	return result
 }
 
+// soleRoot returns the one graph there is when it has one root: nothing
+// to unify. It is nil otherwise.
+func soleRoot(extractions []CodebaseExtraction) *api.Extraction {
+	var only *api.Extraction
+	for _, ce := range extractions {
+		if ce.Extraction == nil || ce.Extraction.NodeList == nil {
+			continue
+		}
+		if only != nil {
+			return nil
+		}
+		only = ce.Extraction
+	}
+	if only == nil || len(only.NodeList.GetRootElements()) != 1 {
+		return nil
+	}
+	return only
+}
+
 // rootCodebasePath is the canonical path of a codebase at the top of the
 // tree.
 const rootCodebasePath = "."
+
+// topRoot returns the root of a codebase that is the repository itself,
+// or nil when none is: the only root of a codebase at the top or, of
+// several, the one marked as the codebase's own package.
+func topRoot(codebase CodebaseInfo, roots []*sbom.Node) *sbom.Node {
+	if codebase.Path != rootCodebasePath {
+		return nil
+	}
+	if len(roots) == 1 {
+		return roots[0]
+	}
+	for _, r := range roots {
+		if api.IsCodebaseRoot(r) {
+			return r
+		}
+	}
+	return nil
+}
 
 // addEdgesFrom copies a graph's edges into the unified one, with the node
 // replaced standing in for the one it replaces at either end.
@@ -216,7 +267,12 @@ func blendRoot(repository, root *sbom.Node, codebaseID string) {
 		}
 		repository.ExternalReferences = append(repository.ExternalReferences, ref)
 	}
-	repository.Properties = append(repository.Properties, root.GetProperties()...)
+	// Its properties too, but for the mark that told it from the members.
+	for _, p := range root.GetProperties() {
+		if p.GetName() != api.PropertyCodebaseRoot {
+			repository.Properties = append(repository.Properties, p)
+		}
+	}
 }
 
 // repositoryNode is the root of a unified graph: the repository at its

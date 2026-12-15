@@ -206,10 +206,11 @@ Usage patterns:
                                            Prepend "myproject-" to each output filename
   %[1]s extract --unified -f spdx          Extract all codebases into one SBOM
 
-With --unified the SBOM describes the repository at its commit, read from git
-when the path is a repository. A codebase at the top of the repository is the
-repository itself: its dependencies are the repository's. One in a directory
-below is a component the repository contains.
+With --unified a tree of one codebase gives that codebase's SBOM. With more
+than one, or a workspace, the SBOM describes the repository at its commit, read
+from git when the path is a repository. A codebase at the top of the repository
+is the repository itself: its dependencies are the repository's. One in a
+directory below is a component the repository contains.
 
 When a codebase ID is provided (format: language:path), the search path defaults
 to the current directory.
