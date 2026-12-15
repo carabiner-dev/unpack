@@ -34,3 +34,24 @@ func IsCodebaseRoot(n *sbom.Node) bool {
 	}
 	return false
 }
+
+// PropertyCodebase names the codebase a root was read from, by its id
+// ("golang:services/api", "npm:."). Every root of a codebase carries it,
+// so a document says which codebase it describes, and in a document of
+// several each root says which one it came from. A repository node that
+// stands for the codebases at its top carries it once for each.
+const PropertyCodebase = "x-carabiner-unpack-codebase"
+
+// SetCodebase records on a root the id of the codebase it was read from.
+// A root that already names that codebase is left as it is.
+func SetCodebase(n *sbom.Node, id string) {
+	if n == nil || id == "" {
+		return
+	}
+	for _, p := range n.GetProperties() {
+		if p.GetName() == PropertyCodebase && p.GetData() == id {
+			return
+		}
+	}
+	n.Properties = append(n.Properties, &sbom.Property{Name: PropertyCodebase, Data: id})
+}

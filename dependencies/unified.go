@@ -23,9 +23,10 @@ import (
 // A codebase at the top of the repository has no node of its own there:
 // its root is the repository's, and what the root said of itself is
 // recorded on the repository node under these names, once per codebase.
-// A root that keeps its node carries the first, naming its codebase.
+// The codebase itself is named by api.PropertyCodebase, which every root
+// carries, unified or not.
 const (
-	PropertyUnifiedCodebase = "x-carabiner-unpack-codebase"
+	PropertyUnifiedCodebase = api.PropertyCodebase
 	PropertyUnifiedName     = "x-carabiner-unpack-name"
 	PropertyUnifiedVersion  = "x-carabiner-unpack-version"
 	PropertyUnifiedPurl     = "x-carabiner-unpack-purl"
@@ -158,7 +159,7 @@ func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extract
 			if r == blended {
 				continue
 			}
-			r.Properties = append(r.Properties, &sbom.Property{Name: PropertyUnifiedCodebase, Data: ce.Codebase.ID})
+			api.SetCodebase(r, ce.Codebase.ID)
 			contained = append(contained, r.GetId())
 		}
 		if len(contained) > 0 {
@@ -237,7 +238,7 @@ func blendRoot(repository, root *sbom.Node, codebaseID string) {
 			repository.Properties = append(repository.Properties, &sbom.Property{Name: name, Data: data})
 		}
 	}
-	record(PropertyUnifiedCodebase, codebaseID)
+	api.SetCodebase(repository, codebaseID)
 	record(PropertyUnifiedName, root.GetName())
 	record(PropertyUnifiedVersion, root.GetVersion())
 	record(PropertyUnifiedPurl, root.GetIdentifiers()[int32(sbom.SoftwareIdentifierType_PURL)])
@@ -267,9 +268,10 @@ func blendRoot(repository, root *sbom.Node, codebaseID string) {
 		}
 		repository.ExternalReferences = append(repository.ExternalReferences, ref)
 	}
-	// Its properties too, but for the mark that told it from the members.
+	// Its properties too, but for the mark that told it from the members
+	// and the codebase's id, recorded above.
 	for _, p := range root.GetProperties() {
-		if p.GetName() != api.PropertyCodebaseRoot {
+		if p.GetName() != api.PropertyCodebaseRoot && p.GetName() != api.PropertyCodebase {
 			repository.Properties = append(repository.Properties, p)
 		}
 	}

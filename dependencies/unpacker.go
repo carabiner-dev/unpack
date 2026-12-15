@@ -220,13 +220,60 @@ func (unpacker *Unpacker) extractSources(ctx context.Context, sources Sources) (
 		}
 	}
 
-	extractions, err := unpacker.impl.ExtractCodeBases(ctx, &unpacker.Options, codebases)
-	if err != nil {
-		return nil, fmt.Errorf("extracting data from codebases: %w", err)
+	// Each codebase is extracted on its own, so that its roots can be
+	// told which codebase they are.
+	base := "."
+	if len(sources.Paths) > 0 {
+		base = sources.Paths[0]
 	}
-
-	// Extract from the codebases
+	extractions := []*api.Extraction{}
+	for decomposer, paths := range codebases {
+		for _, absPath := range paths {
+			read, err := unpacker.impl.ExtractCodeBases(
+				ctx, &unpacker.Options, map[api.Decomposer][]string{decomposer: {absPath}},
+			)
+			if err != nil {
+				return nil, fmt.Errorf("extracting data from codebases: %w", err)
+			}
+			id, err := unpacker.codebaseID(decomposer, base, absPath)
+			if err != nil {
+				return nil, err
+			}
+			for _, extraction := range read {
+				for _, root := range extraction.NodeList.GetRootNodes() {
+					api.SetCodebase(root, id)
+				}
+			}
+			extractions = append(extractions, read...)
+		}
+	}
 	return extractions, nil
+}
+
+// codebaseID is the id of the codebase a decomposer found at a path, as
+// ListCodebases gives it: the decomposer's language and the path relative
+// to the directory read, in the platform's canonical form.
+func (unpacker *Unpacker) codebaseID(decomposer api.Decomposer, base, absPath string) (string, error) {
+	language := ""
+	for lang, d := range unpacker.decomposers {
+		if d == decomposer {
+			language = lang
+			break
+		}
+	}
+	relPath, err := unpacker.impl.RelativePath(base, absPath)
+	if err != nil {
+		return "", fmt.Errorf("computing relative path: %w", err)
+	}
+	canonical, err := CanonicalCodebasePath(relPath)
+	if err != nil {
+		return "", fmt.Errorf("canonicalizing %q: %w", relPath, err)
+	}
+	id, err := GenerateCodebaseID(language, canonical)
+	if err != nil {
+		return "", fmt.Errorf("naming codebase at %q: %w", relPath, err)
+	}
+	return id, nil
 }
 
 // filterCodebases filters the codebase map to only include the codebase matching the filter ID.

@@ -4,6 +4,7 @@
 package dependencies
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -245,4 +246,59 @@ func TestRepositoryNode(t *testing.T) {
 			require.Equal(t, tc.wantVCS, node.GetExternalReferences()[0].GetUrl())
 		})
 	}
+}
+
+// Every root says which codebase it was read from, unified or not, and a
+// repository node says it for each codebase that is the repository.
+func TestRootsNameTheirCodebase(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "composer.lock"), []byte(`{"packages": []}`))
+	write(t, filepath.Join(dir, "composer.json"), []byte(`{"name": "example/app"}`))
+	write(t, filepath.Join(dir, "tools", "Gemfile.lock"),
+		[]byte("GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n"))
+
+	unpacker := NewUnpacker()
+	unpacker.Options.ReadGitVersion = false
+	unpacker.Options.Networking = api.NetworkDisabled
+
+	// Each codebase on its own.
+	extractions, err := unpacker.Extractions(t.Context(), &Codebase{Path: dir})
+	require.NoError(t, err)
+	require.Len(t, extractions, 2)
+	ids := []string{}
+	for _, extraction := range extractions {
+		for _, root := range extraction.NodeList.GetRootNodes() {
+			named := properties(root, api.PropertyCodebase)
+			require.Len(t, named, 1, root.GetName())
+			ids = append(ids, named...)
+		}
+	}
+	slices.Sort(ids)
+	require.Equal(t, []string{"php:.", "ruby:tools"}, ids)
+
+	// Unified: the repository is the codebase at the top, and the one
+	// below names itself once.
+	unified, err := unpacker.UnifiedExtraction(t.Context(), dir, testRepository)
+	require.NoError(t, err)
+	roots := unified.NodeList.GetRootNodes()
+	require.Len(t, roots, 1)
+	require.Equal(t, []string{"php:."}, properties(roots[0], api.PropertyCodebase))
+	for _, node := range unified.NodeList.GetNodes() {
+		if node.GetId() != roots[0].GetId() && len(properties(node, api.PropertyCodebase)) > 0 {
+			require.Equal(t, []string{"ruby:tools"}, properties(node, api.PropertyCodebase))
+		}
+	}
+	require.Len(t, targets(t, unified.NodeList, roots[0].GetId(), sbom.Edge_contains), 1)
+
+	// One codebase alone, unified: its own graph, naming it.
+	single := t.TempDir()
+	write(t, filepath.Join(single, "composer.lock"), []byte(`{"packages": []}`))
+	write(t, filepath.Join(single, "composer.json"), []byte(`{"name": "example/app"}`))
+	unified, err = unpacker.UnifiedExtraction(t.Context(), single, testRepository)
+	require.NoError(t, err)
+	roots = unified.NodeList.GetRootNodes()
+	require.Len(t, roots, 1)
+	require.Equal(t, "example/app", roots[0].GetName())
+	require.Equal(t, []string{"php:."}, properties(roots[0], api.PropertyCodebase))
 }
