@@ -185,6 +185,12 @@ func TestExtractYarnBerryWorkspace(t *testing.T) {
 	require.Contains(t, nl.GetRootElements(), root.GetId())
 	require.Contains(t, nl.GetRootElements(), liba.GetId())
 
+	// Of the two, the workspace at the top is the one marked as the
+	// project's own package.
+	for _, id := range nl.GetRootElements() {
+		require.Equal(t, id == root.GetId(), api.IsCodebaseRoot(nl.GetNodeByID(id)))
+	}
+
 	// The member's manifest supplies its version,
 	require.Equal(t, "0.2.0", liba.GetVersion())
 

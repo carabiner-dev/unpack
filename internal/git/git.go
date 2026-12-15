@@ -8,6 +8,7 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -296,4 +297,55 @@ func highestTag(tags []string) string {
 		}
 		return strings.Compare(a, b)
 	})
+}
+
+// RemoteURL returns where the repository at path is published: the URL of
+// its origin remote as a web address ("https://github.com/org/repo"),
+// whichever way the remote is written, or empty when it has no origin.
+func RemoteURL(path string) (string, error) {
+	repo, err := git.PlainOpen(path)
+	if err != nil {
+		return "", fmt.Errorf("opening repository: %w", err)
+	}
+	remote, err := repo.Remote(git.DefaultRemoteName)
+	if err != nil {
+		if errors.Is(err, git.ErrRemoteNotFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading the origin remote: %w", err)
+	}
+	urls := remote.Config().URLs
+	if len(urls) == 0 {
+		return "", nil
+	}
+	return webURL(urls[0]), nil
+}
+
+// webURL rewrites a remote's URL as the web address of the repository:
+// the scp form (git@host:org/repo.git) and the ssh and git schemes become
+// https, credentials and the ".git" suffix are dropped. A URL it cannot
+// read as one of those (a local path) is returned empty.
+func webURL(remote string) string {
+	remote = strings.TrimSuffix(strings.TrimSpace(remote), "/")
+	if !strings.Contains(remote, "://") {
+		// The scp form: [user@]host:path
+		host, repoPath, ok := strings.Cut(remote, ":")
+		if !ok || strings.ContainsAny(host, `/\`) || repoPath == "" {
+			return ""
+		}
+		if _, after, found := strings.Cut(host, "@"); found {
+			host = after
+		}
+		return "https://" + host + "/" + strings.TrimSuffix(strings.TrimPrefix(repoPath, "/"), ".git")
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "http", "https", "ssh", "git", "git+ssh", "git+https":
+	default:
+		return ""
+	}
+	return "https://" + u.Hostname() + "/" + strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
 }

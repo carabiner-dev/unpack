@@ -55,6 +55,11 @@ func buildPnpmTree(lock *PnpmLock, workDir string, opts *api.DecomposerOptions) 
 		if err != nil {
 			return nil, err
 		}
+		// Among several importers, the one at the top is the workspace's
+		// own package.
+		if len(dirs) > 1 && dir == "." {
+			api.MarkCodebaseRoot(node)
+		}
 		pb.nodes["importer:"+dir] = node
 		pb.nl.AddRootNode(node)
 	}

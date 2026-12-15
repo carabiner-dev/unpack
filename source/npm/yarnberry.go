@@ -143,6 +143,11 @@ func buildYarnBerryTree(lock *YarnBerryLock, workDir string, opts *api.Decompose
 
 		ws := lock.Workspaces[wsPath]
 		node := bb.workspaceNode(ws, manifest)
+		// Among several workspaces, the one at the top is the project's
+		// own package.
+		if len(paths) > 1 && wsPath == "." {
+			api.MarkCodebaseRoot(node)
+		}
 		bb.nodes[ws] = node
 		bb.nl.AddRootNode(node)
 	}

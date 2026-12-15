@@ -301,3 +301,24 @@ func TestHighestTag(t *testing.T) {
 	require.Equal(t, "b", highestTag([]string{"b", "a"}))
 	require.Equal(t, "1.10.0", highestTag([]string{"1.9.0", "1.10.0"}))
 }
+
+func TestWebURL(t *testing.T) {
+	t.Parallel()
+	// The user and password in one of the remotes are made up, to see
+	// them dropped.
+	for remote, want := range map[string]string{ //nolint:gosec // see above
+		"https://github.com/org/repo.git":           "https://github.com/org/repo",
+		"https://github.com/org/repo/":              "https://github.com/org/repo",
+		"https://user:token@github.com/org/repo":    "https://github.com/org/repo",
+		"git@github.com:org/repo.git":               "https://github.com/org/repo",
+		"ssh://git@gitlab.com:2222/group/sub/p.git": "https://gitlab.com/group/sub/p",
+		"git://example.com/org/repo":                "https://example.com/org/repo",
+		"/srv/git/repo.git":                         "",
+		"file:///srv/git/repo.git":                  "",
+		"":                                          "",
+	} {
+		if got := webURL(remote); got != want {
+			t.Errorf("webURL(%q) = %q, want %q", remote, got, want)
+		}
+	}
+}

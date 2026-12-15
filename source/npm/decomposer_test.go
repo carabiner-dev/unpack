@@ -597,6 +597,11 @@ func TestExtractNpmWorkspaces(t *testing.T) {
 	}
 	require.Equal(t, []string{"ws-root", "wsa", "@scope/wsb"}, roots)
 
+	// The root package is marked as the project's own, the members not.
+	for i, id := range nl.GetRootElements() {
+		require.Equal(t, i == 0, api.IsCodebaseRoot(nl.GetNodeByID(id)), roots[i])
+	}
+
 	// The root's dependency on a member goes to the member itself, at its
 	// version, as does another member's. Each member resolves its own
 	// dependencies from where it sits: wsb has a copy of shared of its

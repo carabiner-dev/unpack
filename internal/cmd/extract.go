@@ -17,7 +17,9 @@ import (
 	"github.com/policylabs/signer"
 	"github.com/spf13/cobra"
 
+	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/dependencies"
+	"github.com/carabiner-dev/unpack/internal/git"
 	"github.com/carabiner-dev/unpack/source/python"
 	"github.com/carabiner-dev/unpack/source/sbt"
 )
@@ -46,6 +48,7 @@ type extractOptions struct {
 	Networking           string
 	IgnoreExtraCodebases bool
 	MultipleOutputs      bool
+	Unified              bool
 	IncludeDev           bool
 	IncludeBuild         bool
 	IncludeOptional      bool
@@ -86,6 +89,15 @@ func (ro *extractOptions) Validate() error {
 		if goos == "" || (hasArch && goarch == "") || strings.Contains(goarch, "/") {
 			errs = append(errs, fmt.Errorf("invalid platform %q (want os or os/arch, as in linux/arm64)", ro.Platform))
 		}
+	}
+
+	// One document of everything and one per codebase are different asks,
+	// and a codebase picked out has nothing to be unified with.
+	if ro.Unified && ro.MultipleOutputs {
+		errs = append(errs, errors.New("cannot specify unified and multi at the same time"))
+	}
+	if ro.Unified && ro.Codebase != "" {
+		errs = append(errs, errors.New("cannot specify unified and a codebase at the same time"))
 	}
 
 	// Tree view can handle only one codebase
@@ -157,6 +169,10 @@ func (ro *extractOptions) AddFlags(cmd *cobra.Command) {
 		&ro.MultipleOutputs, "multi", false, "extract all codebases independently",
 	)
 
+	cmd.PersistentFlags().BoolVar(
+		&ro.Unified, "unified", false, "extract all codebases into one SBOM of the repository",
+	)
+
 	cmd.PersistentFlags().StringVarP(
 		&ro.OutputPath, "output", "o", "", "directory to write the output to (defaults to STDOUT)",
 	)
@@ -188,6 +204,13 @@ Usage patterns:
   %[1]s extract --multi -o sboms/          Write each codebase SBOM to a file in sboms/
   %[1]s extract --multi -o sboms/ --output-prefix myproject-
                                            Prepend "myproject-" to each output filename
+  %[1]s extract --unified -f spdx          Extract all codebases into one SBOM
+
+With --unified a tree of one codebase gives that codebase's SBOM. With more
+than one, or a workspace, the SBOM describes the repository at its commit, read
+from git when the path is a repository. A codebase at the top of the repository
+is the repository itself: its dependencies are the repository's. One in a
+directory below is a component the repository contains.
 
 When a codebase ID is provided (format: language:path), the search path defaults
 to the current directory.
@@ -303,9 +326,9 @@ to the current directory.
 			}
 
 			if len(codebases) > 1 {
-				if !opts.IgnoreExtraCodebases && !opts.MultipleOutputs {
+				if !opts.IgnoreExtraCodebases && !opts.MultipleOutputs && !opts.Unified {
 					return failListingCodebases(cmd, codebases, "Multiple codebases found.",
-						"Run unpack extract <codebase ID> (or unpack extract --multi with an SBOM format)")
+						"Run unpack extract <codebase ID> (or unpack extract --multi or --unified with an SBOM format)")
 				}
 			}
 
@@ -314,6 +337,14 @@ to the current directory.
 			var s *signer.Signer
 			if opts.Sign {
 				s = signer.NewSigner()
+			}
+
+			if opts.Unified {
+				if err := handleUnified(cmd.Context(), opts, s, unpacker); err != nil {
+					return err
+				}
+				opts.ReportUnused()
+				return nil
 			}
 
 			for _, cb := range codebases {
@@ -376,6 +407,54 @@ func handleCodeBase(ctx context.Context, opts *extractOptions, s *signer.Signer,
 		return err
 	}
 
+	return writeExtraction(opts, s, extraction, id)
+}
+
+// unifiedOutputID names the output of --unified where a codebase's id
+// names that of one codebase.
+const unifiedOutputID = "unified"
+
+// handleUnified extracts every codebase under the path into one graph of
+// the repository and writes it.
+func handleUnified(ctx context.Context, opts *extractOptions, s *signer.Signer, unpacker *dependencies.Unpacker) error {
+	repository, err := readRepository(opts.Path)
+	if err != nil {
+		return err
+	}
+	extraction, err := unpacker.UnifiedExtraction(ctx, opts.Path, repository)
+	if err != nil {
+		return err
+	}
+	return writeExtraction(opts, s, extraction, unifiedOutputID)
+}
+
+// readRepository says which repository the path is, from git when it is
+// one: its origin, the commit it is at and the version its tags give it.
+// A path that is not a repository is named after its directory.
+func readRepository(dir string) (dependencies.Repository, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dependencies.Repository{}, fmt.Errorf("resolving %q: %w", dir, err)
+	}
+	repository := dependencies.Repository{}
+	if _, serr := os.Stat(filepath.Join(abs, ".git")); serr == nil {
+		if repository.Version, repository.Commit, err = git.RepoVersion(abs); err != nil {
+			return repository, fmt.Errorf("reading the version of the repository: %w", err)
+		}
+		if repository.URL, err = git.RemoteURL(abs); err != nil {
+			return repository, err
+		}
+	}
+	if repository.URL == "" {
+		repository.Name = filepath.Base(abs)
+	}
+	return repository, nil
+}
+
+// writeExtraction renders a graph as the options ask: stitched, with the
+// entities and references given, in the format and to the place chosen. id
+// names the output when it goes to a directory.
+func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Extraction, id string) error {
 	if extraction == nil || extraction.NodeList == nil {
 		return errors.New("no dependency data found")
 	}
@@ -418,6 +497,7 @@ func handleCodeBase(ctx context.Context, opts *extractOptions, s *signer.Signer,
 
 	// In what context the codebase was read is its decomposer's to say.
 	authors, generation := withAuthors(opts.DocumentAuthors()), withContexts(extraction.Contexts)
+	var err error
 	switch {
 	case opts.Sign:
 		err = nodeListToSignedAttestation(s, wr, format, nodelist, authors, generation)

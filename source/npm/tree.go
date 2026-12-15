@@ -69,6 +69,7 @@ func (dt *DependencyTree) Build(opts *api.DecomposerOptions) (*sbom.NodeList, er
 	// member the root or another member depends on is found already made
 	// and related as it is.
 	members := dt.packageLock.WorkspaceMembers()
+	rootMarked := false
 	for _, memberPath := range members {
 		member, ok := dt.pkgByPath[memberPath]
 		if !ok {
@@ -84,6 +85,12 @@ func (dt *DependencyTree) Build(opts *api.DecomposerOptions) (*sbom.NodeList, er
 		}
 		nl.AddRootNode(node)
 		dt.nodeCache[memberPath] = node
+
+		// With members beside it, the root package is the one at the top.
+		if !rootMarked {
+			api.MarkCodebaseRoot(rootNode)
+			rootMarked = true
+		}
 	}
 
 	// Build the dependency tree from the root's direct dependencies

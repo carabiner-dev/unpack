@@ -89,6 +89,12 @@ func (dt *DependencyTree) Build(opts *api.DecomposerOptions) (*sbom.NodeList, er
 			})
 		}
 
+		// Among the members of a workspace, the package the manifest
+		// itself describes is the one at the top.
+		if len(roots) > 1 && dt.cargoToml.Package.Name != "" && root.Name == dt.cargoToml.Package.Name {
+			api.MarkCodebaseRoot(rootNode)
+		}
+
 		nl.AddRootNode(rootNode)
 		dt.nodeCache[PackageKey{Name: root.Name, Version: root.Version}] = rootNode
 	}
