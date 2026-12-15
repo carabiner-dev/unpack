@@ -134,3 +134,29 @@ func TestFailListingCodebases(t *testing.T) {
 	require.Contains(t, stderr.String(), "npm:web")
 	require.Empty(t, stdout.String(), "standard output is where the SBOM goes")
 }
+
+// One document of everything excludes one per codebase, and a codebase
+// picked out.
+func TestExtractOptionsUnified(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		opts    extractOptions
+		wantErr string
+	}{
+		{name: "alone", opts: extractOptions{Unified: true}},
+		{name: "with multi", opts: extractOptions{Unified: true, MultipleOutputs: true}, wantErr: "unified and multi"},
+		{name: "with a codebase", opts: extractOptions{Unified: true, Codebase: "golang:."}, wantErr: "unified and a codebase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.opts.Format, tc.opts.Path, tc.opts.Networking = formatSPDX, ".", "essential"
+			err := tc.opts.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
