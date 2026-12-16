@@ -62,12 +62,23 @@ type CodebaseExtraction struct {
 	Extraction *api.Extraction
 }
 
-// UnifiedExtraction reads every codebase under a path and returns one
-// graph of them all, rooted at the repository (see Unify).
-func (unpacker *Unpacker) UnifiedExtraction(ctx context.Context, dir string, repository Repository) (*api.Extraction, error) {
+// ErrCodebaseNotFound is returned when a codebase asked for by its id is
+// not in the tree.
+var ErrCodebaseNotFound = errors.New("codebase not found")
+
+// UnifiedExtraction reads the codebases under a path and returns one
+// graph of them, rooted at the repository (see Unify): every codebase
+// there is or, when ids are given, those alone. One that is asked for and
+// is not there is an error (ErrCodebaseNotFound).
+func (unpacker *Unpacker) UnifiedExtraction(
+	ctx context.Context, dir string, repository Repository, ids ...string,
+) (*api.Extraction, error) {
 	codebases, err := unpacker.ListCodebases(ctx, dir)
 	if err != nil {
 		return nil, fmt.Errorf("listing codebases: %w", err)
+	}
+	if codebases, err = SelectCodebases(codebases, ids); err != nil {
+		return nil, err
 	}
 	if len(codebases) == 0 {
 		return nil, ErrNoCodebases
@@ -88,6 +99,42 @@ func (unpacker *Unpacker) UnifiedExtraction(ctx context.Context, dir string, rep
 		}
 	}
 	return Unify(repository, extractions), nil
+}
+
+// SelectCodebases returns, of the codebases found in a tree, those named
+// by the ids, in the order found: all of them when no id is given. An id
+// is read as ParseCodebaseID reads it, so its older forms select too. One
+// that names no codebase found is an error (ErrCodebaseNotFound).
+func SelectCodebases(found []CodebaseInfo, ids []string) ([]CodebaseInfo, error) {
+	if len(ids) == 0 {
+		return found, nil
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		language, canonical, err := ParseCodebaseID(id)
+		if err != nil {
+			return nil, fmt.Errorf("codebase %q: %w", id, err)
+		}
+		wanted[language+":"+canonical] = false
+	}
+	selected := make([]CodebaseInfo, 0, len(wanted))
+	for _, cb := range found {
+		if _, ok := wanted[cb.ID]; ok {
+			wanted[cb.ID] = true
+			selected = append(selected, cb)
+		}
+	}
+	missing := []string{}
+	for id, there := range wanted {
+		if !there {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, fmt.Errorf("%w: %s", ErrCodebaseNotFound, strings.Join(missing, ", "))
+	}
+	return selected, nil
 }
 
 // Unify puts the graphs of a repository's codebases into one, with a

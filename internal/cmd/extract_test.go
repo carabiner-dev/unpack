@@ -135,10 +135,11 @@ func TestFailListingCodebases(t *testing.T) {
 	require.Empty(t, stdout.String(), "standard output is where the SBOM goes")
 }
 
-// One document of everything excludes one per codebase, and a codebase
-// picked out.
+// One document of everything excludes one per codebase, and several
+// codebases need one or the other.
 func TestExtractOptionsUnified(t *testing.T) {
 	t.Parallel()
+	two := []string{"golang:.", "npm:web"}
 	for _, tc := range []struct {
 		name    string
 		opts    extractOptions
@@ -146,7 +147,11 @@ func TestExtractOptionsUnified(t *testing.T) {
 	}{
 		{name: "alone", opts: extractOptions{Unified: true}},
 		{name: "with multi", opts: extractOptions{Unified: true, MultipleOutputs: true}, wantErr: "unified and multi"},
-		{name: "with a codebase", opts: extractOptions{Unified: true, Codebase: "golang:."}, wantErr: "unified and a codebase"},
+		{name: "unified of one codebase", opts: extractOptions{Unified: true, Codebases: two[:1]}},
+		{name: "unified of some codebases", opts: extractOptions{Unified: true, Codebases: two}},
+		{name: "multi of some codebases", opts: extractOptions{MultipleOutputs: true, Codebases: two}},
+		{name: "one codebase", opts: extractOptions{Codebases: two[:1]}},
+		{name: "several codebases and neither", opts: extractOptions{Codebases: two}, wantErr: "needs --multi or --unified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
