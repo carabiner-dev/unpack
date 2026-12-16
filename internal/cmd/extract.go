@@ -52,7 +52,7 @@ type extractOptions struct {
 	IncludeDev           bool
 	IncludeBuild         bool
 	IncludeOptional      bool
-	Codebase             string
+	Codebases            []string
 	OutputPath           string
 	OutputPrefix         string
 	Platform             string
@@ -96,8 +96,10 @@ func (ro *extractOptions) Validate() error {
 	if ro.Unified && ro.MultipleOutputs {
 		errs = append(errs, errors.New("cannot specify unified and multi at the same time"))
 	}
-	if ro.Unified && ro.Codebase != "" {
-		errs = append(errs, errors.New("cannot specify unified and a codebase at the same time"))
+	// Several codebases are several documents, or one of them together:
+	// which, is for the caller to say.
+	if len(ro.Codebases) > 1 && !ro.Unified && !ro.MultipleOutputs {
+		errs = append(errs, errors.New("more than one codebase needs --multi or --unified"))
 	}
 
 	// Tree view can handle only one codebase
@@ -161,8 +163,9 @@ func (ro *extractOptions) AddFlags(cmd *cobra.Command) {
 		&ro.IgnoreExtraCodebases, "ignore-other-codebases", false, "don't fail if more than one codebase found",
 	)
 
-	cmd.PersistentFlags().StringVarP(
-		&ro.Codebase, "codebase", "c", "", "extract only a specific codebase by ID (e.g., 'golang:services/api')",
+	cmd.PersistentFlags().StringSliceVarP(
+		&ro.Codebases, "codebase", "c", nil,
+		"extract only a codebase by ID (e.g., 'golang:services/api'); with --multi or --unified, may be repeated",
 	)
 
 	cmd.PersistentFlags().BoolVar(
@@ -205,6 +208,10 @@ Usage patterns:
   %[1]s extract --multi -o sboms/ --output-prefix myproject-
                                            Prepend "myproject-" to each output filename
   %[1]s extract --unified -f spdx          Extract all codebases into one SBOM
+  %[1]s extract --unified -c golang:api -c npm:web
+                                           One SBOM of those two codebases
+  %[1]s extract --multi -c golang:api -c npm:web -o sboms/
+                                           An SBOM of each of those two
 
 With --unified a tree of one codebase gives that codebase's SBOM. With more
 than one, or a workspace, the SBOM describes the repository at its commit, read
@@ -226,7 +233,7 @@ to the current directory.
 				// (contains a language, ":" and a relative path)
 				if looksLikeCodebaseID(arg) {
 					// Treat as codebase ID, default path to current directory
-					opts.Codebase = arg
+					opts.Codebases = append(opts.Codebases, arg)
 				} else {
 					// Treat as path
 					opts.Path = arg
@@ -234,7 +241,7 @@ to the current directory.
 			}
 
 			// If --codebase is set but no path, default to current directory
-			if opts.Codebase != "" && opts.Path == "" {
+			if len(opts.Codebases) > 0 && opts.Path == "" {
 				opts.Path = "."
 			}
 
@@ -261,8 +268,8 @@ to the current directory.
 			// we can ignore the others:
 			unpacker.Options.FailOnSingleMulti = !opts.IgnoreExtraCodebases
 
-			// Filter to a specific codebase if provided
-			unpacker.Options.CodebaseFilter = opts.Codebase
+			// The codebases asked for are picked out of the listing below:
+			// each is then extracted on its own.
 
 			// Set dependency inclusion options
 			unpacker.Options.IncludeDev = opts.IncludeDev
@@ -304,18 +311,14 @@ to the current directory.
 				return fmt.Errorf("listing codebases: %w", err)
 			}
 
-			// If a specific codebase was requested, filter to just that one
-			if opts.Codebase != "" {
-				var filtered []dependencies.CodebaseInfo
-				for _, cb := range codebases {
-					if cb.ID == opts.Codebase {
-						filtered = append(filtered, cb)
-						break
+			// If specific codebases were requested, keep just those
+			if len(opts.Codebases) > 0 {
+				filtered, err := dependencies.SelectCodebases(codebases, opts.Codebases)
+				if err != nil {
+					if errors.Is(err, dependencies.ErrCodebaseNotFound) {
+						return failListingCodebases(cmd, codebases, err.Error()+".", "Available codebases:")
 					}
-				}
-				if len(filtered) == 0 {
-					return failListingCodebases(cmd, codebases,
-						fmt.Sprintf("codebase %q not found.", opts.Codebase), "Available codebases:")
+					return err
 				}
 				codebases = filtered
 			}
@@ -421,7 +424,7 @@ func handleUnified(ctx context.Context, opts *extractOptions, s *signer.Signer, 
 	if err != nil {
 		return err
 	}
-	extraction, err := unpacker.UnifiedExtraction(ctx, opts.Path, repository)
+	extraction, err := unpacker.UnifiedExtraction(ctx, opts.Path, repository, opts.Codebases...)
 	if err != nil {
 		return err
 	}

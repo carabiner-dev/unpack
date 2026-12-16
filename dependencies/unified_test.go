@@ -291,6 +291,15 @@ func TestRootsNameTheirCodebase(t *testing.T) {
 	}
 	require.Len(t, targets(t, unified.NodeList, roots[0].GetId(), sbom.Edge_contains), 1)
 
+	// Unified of the one codebase asked for: that codebase's graph.
+	unified, err = unpacker.UnifiedExtraction(t.Context(), dir, testRepository, "ruby:tools")
+	require.NoError(t, err)
+	roots = unified.NodeList.GetRootNodes()
+	require.Len(t, roots, 1)
+	require.Equal(t, []string{"ruby:tools"}, properties(roots[0], api.PropertyCodebase))
+	_, err = unpacker.UnifiedExtraction(t.Context(), dir, testRepository, "golang:.")
+	require.ErrorIs(t, err, ErrCodebaseNotFound)
+
 	// One codebase alone, unified: its own graph, naming it.
 	single := t.TempDir()
 	write(t, filepath.Join(single, "composer.lock"), []byte(`{"packages": []}`))
@@ -301,4 +310,27 @@ func TestRootsNameTheirCodebase(t *testing.T) {
 	require.Len(t, roots, 1)
 	require.Equal(t, "example/app", roots[0].GetName())
 	require.Equal(t, []string{"php:."}, properties(roots[0], api.PropertyCodebase))
+}
+
+func TestSelectCodebases(t *testing.T) {
+	t.Parallel()
+	found := []CodebaseInfo{{ID: "npm:web"}, {ID: "golang:."}, {ID: "rust:tools"}}
+
+	all, err := SelectCodebases(found, nil)
+	require.NoError(t, err)
+	require.Equal(t, found, all)
+
+	// In the order found, whatever the order asked in, and in any form
+	// an id is written in.
+	some, err := SelectCodebases(found, []string{"rust:./tools", "npm:web", "npm:web"})
+	require.NoError(t, err)
+	require.Equal(t, []CodebaseInfo{{ID: "npm:web"}, {ID: "rust:tools"}}, some)
+
+	_, err = SelectCodebases(found, []string{"npm:web", "ruby:.", "golang:api"})
+	require.ErrorIs(t, err, ErrCodebaseNotFound)
+	require.ErrorContains(t, err, "golang:api, ruby:.")
+
+	_, err = SelectCodebases(found, []string{"web"})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrCodebaseNotFound)
 }
