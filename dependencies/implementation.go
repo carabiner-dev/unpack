@@ -66,6 +66,22 @@ func (di *defaultImplementation) IndexPaths(
 	return ret, nil
 }
 
+// gitDirectory returns the .git directory of the repository a codebase is
+// in (see repositoryRoot), and nothing when it is in none or when its
+// .git is a file, as that of a worktree or a submodule is: those are not
+// read.
+func gitDirectory(cbPath string) string {
+	abs, err := filepath.Abs(cbPath)
+	if err != nil {
+		return ""
+	}
+	root := repositoryRoot(abs)
+	if root == "" || !helpers.IsDir(filepath.Join(root, ".git")) {
+		return ""
+	}
+	return filepath.Join(root, ".git")
+}
+
 // ScanPaths analyuses paths and returns a set of locations where codebases were
 // found.
 func (di *defaultImplementation) ScanPaths(
@@ -96,19 +112,22 @@ func (di *defaultImplementation) ExtractCodeBases(
 	ret := []*api.Extraction{}
 	for d, codebases := range codebaseMap {
 		for _, cbPath := range codebases {
-			// If this is a git repo, compute the version from the tag data
+			// If the codebase is in a git repo, compute the version from the
+			// tag data. The repository is the one the codebase is in, at its
+			// top or in a directory of it: the code of a subdirectory is at
+			// the commit of its repository too.
 			// The decomposer also gets what the history says about the
 			// commit, to name it the way its ecosystem does when that is
 			// not the form of the version computed here.
 			var ver, hashHex string
 			revision := &git.Revision{}
-			if opts.ReadGitVersion && helpers.IsDir(filepath.Join(cbPath, ".git")) {
+			if gitDir := gitDirectory(cbPath); opts.ReadGitVersion && gitDir != "" {
 				var err error
-				ver, hashHex, err = git.RepoVersion(filepath.Join(cbPath, ".git"))
+				ver, hashHex, err = git.RepoVersion(gitDir)
 				if err != nil {
 					return nil, fmt.Errorf("reading version from repo: %w", err)
 				}
-				revision, err = git.HeadRevision(filepath.Join(cbPath, ".git"))
+				revision, err = git.HeadRevision(gitDir)
 				if err != nil {
 					return nil, fmt.Errorf("reading revision from repo: %w", err)
 				}
