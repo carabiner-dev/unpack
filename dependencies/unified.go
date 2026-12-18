@@ -174,12 +174,10 @@ func SelectCodebases(found []CodebaseInfo, ids []string) ([]CodebaseInfo, error)
 }
 
 // Unify puts the graphs of a repository's codebases into one, with a
-// single root.
-//
-// A tree that holds one codebase with one root is that codebase: its
-// graph is returned as it is, rooted at the codebase. The root turns into
-// the repository at its revision when there is a second root, whether a
-// second codebase brings it or the one codebase is a workspace.
+// single root: the repository at its revision. It is the root whatever
+// the tree holds, one codebase or many, so that a unified graph always
+// describes the same thing. A graph rooted at a codebase is what reading
+// that codebase on its own gives.
 //
 // A codebase is what the repository is made of, not something it depends
 // on, so where a codebase's root goes is decided by where the codebase
@@ -202,10 +200,6 @@ func SelectCodebases(found []CodebaseInfo, ids []string) ([]CodebaseInfo, error)
 // The codebases are taken in the order of their ids, whatever order they
 // were read in, so the same tree gives the same graph.
 func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extraction {
-	if only := soleRoot(extractions); only != nil {
-		return only
-	}
-
 	extractions = slices.Clone(extractions)
 	slices.SortStableFunc(extractions, func(a, b CodebaseExtraction) int {
 		return strings.Compare(a.Codebase.ID, b.Codebase.ID)
@@ -250,25 +244,6 @@ func Unify(repository Repository, extractions []CodebaseExtraction) *api.Extract
 		}
 	}
 	return result
-}
-
-// soleRoot returns the one graph there is when it has one root: nothing
-// to unify. It is nil otherwise.
-func soleRoot(extractions []CodebaseExtraction) *api.Extraction {
-	var only *api.Extraction
-	for _, ce := range extractions {
-		if ce.Extraction == nil || ce.Extraction.NodeList == nil {
-			continue
-		}
-		if only != nil {
-			return nil
-		}
-		only = ce.Extraction
-	}
-	if only == nil || len(only.NodeList.GetRootElements()) != 1 {
-		return nil
-	}
-	return only
 }
 
 // rootCodebasePath is the canonical path of a codebase at the top of the
