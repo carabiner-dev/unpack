@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"testing"
 
+	gintoto "github.com/in-toto/attestation/go/v1"
 	"github.com/protobom/protobom/pkg/formats"
 	"github.com/protobom/protobom/pkg/reader"
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/require"
 
 	api "github.com/carabiner-dev/unpack/api/v1"
+	"github.com/carabiner-dev/unpack/dependencies"
 )
 
 // workspace returns a graph with two roots, as a workspace gives: two
@@ -116,4 +118,172 @@ func TestSingleRootCycloneDX(t *testing.T) {
 	require.Equal(t, "app", doc.Metadata.Component.Name)
 	require.Len(t, doc.Components, 1)
 	require.Equal(t, "lib", doc.Components[0].Name)
+}
+
+// codebaseRoot is the root node of a codebase as a decomposer writes it:
+// with no hashes of its own and the commit it was read at on a VCS
+// reference.
+func codebaseRoot(purl, nodeVersion, commit, codebase string) *sbom.Node {
+	n := &sbom.Node{
+		Id:          "root-" + codebase + purl,
+		Type:        sbom.Node_PACKAGE,
+		Version:     nodeVersion,
+		Identifiers: map[int32]string{int32(sbom.SoftwareIdentifierType_PURL): purl},
+	}
+	if commit != "" {
+		n.ExternalReferences = []*sbom.ExternalReference{{
+			Type:   sbom.ExternalReference_VCS,
+			Hashes: map[int32]string{int32(sbom.HashAlgorithm_SHA1): commit},
+		}}
+	}
+	api.SetCodebase(n, codebase)
+	return n
+}
+
+func TestAttestationSubjects(t *testing.T) {
+	t.Parallel()
+	const commit = "c12a9a40585525af57fcf4077ac29f41c99ca0c1"
+	github := dependencies.Repository{URL: "https://github.com/Example/Widget", Commit: commit, Version: "v1.2.0-3+c12a9a40"}
+	other := dependencies.Repository{URL: "https://git.example.com/team/tool", Commit: commit, Version: "v2.0.0"}
+	list := func(roots ...*sbom.Node) *sbom.NodeList {
+		nl := sbom.NewNodeList()
+		for _, root := range roots {
+			nl.AddRootNode(root)
+		}
+		return nl
+	}
+	goRoot := func() *sbom.Node {
+		return codebaseRoot(
+			"pkg:golang/github.com/example/widget/verifier@v0.0.0-20261218082232-c12a9a405855",
+			"v0.0.0-20261218082232-c12a9a405855", commit, "golang:verifier",
+		)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		nl     *sbom.NodeList
+		source *attestedSource
+		want   []*gintoto.ResourceDescriptor
+	}{
+		{
+			name:   "a codebase in a directory of a repository",
+			nl:     list(goRoot()),
+			source: &attestedSource{Repository: github},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:golang/github.com/example/widget/verifier@v0.0.0-20261218082232-c12a9a405855",
+				Digest:           map[string]string{"sha1": commit},
+				DownloadLocation: "git+https://github.com/Example/Widget@" + commit + "#verifier",
+			}},
+		},
+		{
+			name:   "read from a directory of the repository, the codebase at its top",
+			nl:     list(codebaseRoot("pkg:npm/widget", "1.4.0", commit, "npm:.")),
+			source: &attestedSource{Repository: other, Path: "web"},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:npm/widget@1.4.0",
+				Digest:           map[string]string{"sha1": commit},
+				DownloadLocation: "git+https://git.example.com/team/tool@" + commit + "#web",
+			}},
+		},
+		{
+			name:   "no version in the graph: the commit stands for it",
+			nl:     list(codebaseRoot("pkg:pypi/widget", "", commit, "python:.")),
+			source: &attestedSource{Repository: github},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:pypi/widget@" + commit,
+				Digest:           map[string]string{"sha1": commit},
+				DownloadLocation: "git+https://github.com/Example/Widget@" + commit,
+			}},
+		},
+		{
+			name: "no source: the commit of the codebase is still its digest and version",
+			nl:   list(codebaseRoot("pkg:pypi/widget", "", commit, "python:.")),
+			want: []*gintoto.ResourceDescriptor{{
+				Name:   "pkg:pypi/widget@" + commit,
+				Digest: map[string]string{"sha1": commit},
+			}},
+		},
+		{
+			name:   "in no repository: named as it is, with no digest",
+			nl:     list(codebaseRoot("pkg:pypi/widget", "", "", "python:.")),
+			source: nil,
+			want:   []*gintoto.ResourceDescriptor{{Name: "pkg:pypi/widget", Digest: map[string]string{}}},
+		},
+		{
+			name: "an artifact keeps its hashes and its download location",
+			nl: list(&sbom.Node{
+				Id: "artifact", Type: sbom.Node_PACKAGE, Version: "1.0.0", UrlDownload: "https://example.com/widget.tgz",
+				Identifiers: map[int32]string{int32(sbom.SoftwareIdentifierType_PURL): "pkg:generic/widget@1.0.0"},
+				Hashes:      map[int32]string{int32(sbom.HashAlgorithm_SHA256): "abcd"},
+			}),
+			source: &attestedSource{Repository: github},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:generic/widget@1.0.0",
+				Digest:           map[string]string{"sha256": "abcd"},
+				DownloadLocation: "https://example.com/widget.tgz",
+			}},
+		},
+		{
+			name:   "unified, on GitHub: the repository at the commit, whatever the root",
+			nl:     list(goRoot()),
+			source: &attestedSource{Repository: github, Unified: true},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:github/example/widget@" + commit,
+				Digest:           map[string]string{"sha1": commit},
+				DownloadLocation: "git+https://github.com/Example/Widget@" + commit,
+			}},
+		},
+		{
+			name:   "unified, elsewhere: generic, at the version",
+			nl:     list(goRoot(), codebaseRoot("pkg:npm/widget", "1.4.0", commit, "npm:web")),
+			source: &attestedSource{Repository: other, Unified: true},
+			want: []*gintoto.ResourceDescriptor{{
+				Name:             "pkg:generic/team/tool@v2.0.0",
+				Digest:           map[string]string{"sha1": commit},
+				DownloadLocation: "git+https://git.example.com/team/tool@" + commit,
+			}},
+		},
+		{
+			name:   "unified, in no repository: the roots, as they are",
+			nl:     list(codebaseRoot("pkg:pypi/widget", "", "", "python:.")),
+			source: &attestedSource{Repository: dependencies.Repository{Name: "widgets"}, Unified: true},
+			want:   []*gintoto.ResourceDescriptor{{Name: "pkg:pypi/widget", Digest: map[string]string{}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := attestationSubjects(tc.nl, tc.source)
+			require.Len(t, got, len(tc.want))
+			for i, want := range tc.want {
+				require.Equal(t, want.GetName(), got[i].GetName())
+				require.Equal(t, want.GetDigest(), got[i].GetDigest())
+				require.Equal(t, want.GetDownloadLocation(), got[i].GetDownloadLocation())
+			}
+		})
+	}
+}
+
+// The subjects are what the statement written carries.
+func TestAttestationCarriesTheSubjects(t *testing.T) {
+	t.Parallel()
+	const commit = "c12a9a40585525af57fcf4077ac29f41c99ca0c1"
+	nl := sbom.NewNodeList()
+	nl.AddRootNode(codebaseRoot("pkg:golang/example.com/widget@v1.0.0", "v1.0.0", commit, "golang:."))
+
+	out := &bcloser{}
+	source := &attestedSource{Repository: dependencies.Repository{URL: "https://github.com/example/widget", Commit: commit}, Unified: true}
+	require.NoError(t, nodeListToAttestation(out, formats.SPDX23JSON, nl, source))
+
+	statement := struct {
+		Subject []struct {
+			Name             string            `json:"name"`
+			Digest           map[string]string `json:"digest"`
+			DownloadLocation string            `json:"downloadLocation"`
+		} `json:"subject"`
+	}{}
+	require.NoError(t, json.Unmarshal(out.Buffer.Bytes(), &statement))
+	require.Len(t, statement.Subject, 1)
+	require.Equal(t, "pkg:github/example/widget@"+commit, statement.Subject[0].Name)
+	require.Equal(t, map[string]string{"sha1": commit}, statement.Subject[0].Digest)
+	require.Equal(t, "git+https://github.com/example/widget@"+commit, statement.Subject[0].DownloadLocation)
 }
