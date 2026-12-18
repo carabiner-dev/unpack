@@ -400,3 +400,66 @@ func TestRepositoryRevision(t *testing.T) {
 		})
 	}
 }
+
+// A unified graph lists the files of the whole repository, once, from the
+// repository: those at its top, which belong to no codebase, as much as
+// those of a codebase in a directory, each under its path from the top.
+// Without the option it lists none.
+func TestUnifiedExtractionListsTheRepositoryFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "LICENSE"), []byte("license"))
+	write(t, filepath.Join(dir, "README.md"), []byte("readme"))
+	write(t, filepath.Join(dir, "app", "composer.lock"), []byte(`{"packages": []}`))
+	write(t, filepath.Join(dir, "app", "composer.json"), []byte(`{"name": "example/app"}`))
+	write(t, filepath.Join(dir, "app", "tools", "Gemfile.lock"),
+		[]byte("GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n"))
+
+	files := func(index bool, ids ...string) (names, fromRoot []string) {
+		unpacker := NewUnpacker()
+		unpacker.Options.ReadGitVersion = false
+		unpacker.Options.Networking = api.NetworkDisabled
+		unpacker.Options.IndexFiles = index
+		unified, err := unpacker.UnifiedExtraction(t.Context(), dir, testRepository, ids...)
+		require.NoError(t, err)
+		// The option is the caller's: it is as it was.
+		require.Equal(t, index, unpacker.Options.IndexFiles)
+
+		roots := unified.NodeList.GetRootNodes()
+		require.Len(t, roots, 1)
+		names = []string{}
+		for _, node := range unified.NodeList.GetNodes() {
+			if node.GetType() == sbom.Node_FILE {
+				names = append(names, node.GetName())
+			}
+		}
+		slices.Sort(names)
+		for _, e := range unified.NodeList.GetEdges() {
+			if e.GetFrom() != roots[0].GetId() || e.GetType() != sbom.Edge_contains {
+				continue
+			}
+			for _, to := range e.GetTo() {
+				if node := unified.NodeList.GetNodeByID(to); node.GetType() == sbom.Node_FILE {
+					fromRoot = append(fromRoot, node.GetName())
+				}
+			}
+		}
+		slices.Sort(fromRoot)
+		return names, fromRoot
+	}
+
+	want := []string{"LICENSE", "README.md", "app/composer.json", "app/composer.lock", "app/tools/Gemfile.lock"}
+
+	// Two codebases, one inside the other: no file is listed twice.
+	names, fromRoot := files(true)
+	require.Equal(t, want, names)
+	require.Equal(t, want, fromRoot)
+
+	// One codebase of the two: still the files of the repository.
+	names, fromRoot = files(true, "ruby:app/tools")
+	require.Equal(t, want, names)
+	require.Equal(t, want, fromRoot)
+
+	names, _ = files(false)
+	require.Empty(t, names)
+}

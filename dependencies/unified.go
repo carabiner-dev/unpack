@@ -106,6 +106,13 @@ var ErrCodebaseNotFound = errors.New("codebase not found")
 // graph of them, rooted at the repository (see Unify): every codebase
 // there is or, when ids are given, those alone. One that is asked for and
 // is not there is an error (ErrCodebaseNotFound).
+//
+// With Options.IndexFiles the graph lists the files of the repository:
+// all of those under the path, whichever codebases were read, hanging
+// from the repository and named by their path from it. They are listed
+// once, from the top, and not by each codebase from its directory: a file
+// at the top belongs to no codebase, and one of a codebase inside another
+// would be listed by both.
 func (unpacker *Unpacker) UnifiedExtraction(
 	ctx context.Context, dir string, repository Repository, ids ...string,
 ) (*api.Extraction, error) {
@@ -126,6 +133,7 @@ func (unpacker *Unpacker) UnifiedExtraction(
 	for _, cb := range codebases {
 		single := *unpacker
 		single.Options.CodebaseFilter = cb.ID
+		single.Options.IndexFiles = false
 		read, err := single.Extractions(ctx, &Codebase{Path: dir})
 		if err != nil {
 			return nil, fmt.Errorf("extracting %s: %w", cb.ID, err)
@@ -134,7 +142,13 @@ func (unpacker *Unpacker) UnifiedExtraction(
 			extractions = append(extractions, CodebaseExtraction{Codebase: cb, Extraction: extraction})
 		}
 	}
-	return Unify(repository, extractions), nil
+	unified := Unify(repository, extractions)
+	if unpacker.Options.IndexFiles {
+		if err := indexFiles(ctx, &unpacker.Options, unified.NodeList, dir); err != nil {
+			return nil, err
+		}
+	}
+	return unified, nil
 }
 
 // SelectCodebases returns, of the codebases found in a tree, those named
