@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/stretchr/testify/require"
 
@@ -157,4 +160,71 @@ func TestExtractCodeBasesPassesContext(t *testing.T) {
 	_, err := impl.ExtractCodeBases(ctx, &opts, map[api.Decomposer][]string{recorder: {t.TempDir()}})
 	require.NoError(t, err)
 	require.Equal(t, "carried", recorder.carried)
+}
+
+// optionsRecorder is a decomposer that keeps the options it is run with.
+type optionsRecorder struct{ got *api.DecomposerOptions }
+
+func (o *optionsRecorder) Extract(opts *api.DecomposerOptions) (*sbom.NodeList, error) {
+	o.got = opts
+	nl := sbom.NewNodeList()
+	nl.AddRootNode(&sbom.Node{Id: "root", Name: "root"})
+	return nl, nil
+}
+func (o *optionsRecorder) Requirements(*api.DecomposerOptions) []api.Requirement { return nil }
+func (o *optionsRecorder) DefaultOptions() any                                   { return nil }
+
+// A codebase is at the commit of the repository it is in, also when it is
+// in a directory of the repository and not at its top: the decomposer of
+// one in a subdirectory gets the commit, its time and the version the
+// tags give it, as the one at the top does. A directory in no repository
+// has none of them.
+func TestExtractCodeBasesReadsTheRepositoryAbove(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "services", "api")
+	require.NoError(t, os.MkdirAll(sub, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "manifest"), []byte("x"), 0o600))
+
+	repo, err := gogit.PlainInit(dir, false)
+	require.NoError(t, err)
+	tree, err := repo.Worktree()
+	require.NoError(t, err)
+	_, err = tree.Add("services/api/manifest")
+	require.NoError(t, err)
+	when := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	author := &object.Signature{Name: "Test", Email: "test@example.com", When: when}
+	commit, err := tree.Commit("first", &gogit.CommitOptions{Author: author, Committer: author})
+	require.NoError(t, err)
+	_, err = repo.CreateTag("v1.2.3", commit, nil)
+	require.NoError(t, err)
+
+	extract := func(path string, read bool) *api.DecomposerOptions {
+		recorder := &optionsRecorder{}
+		opts := DefaultOptions
+		opts.ReadGitVersion = read
+		opts.ReadLicenseFile = false
+		impl := &defaultImplementation{}
+		_, err := impl.ExtractCodeBases(t.Context(), &opts, map[api.Decomposer][]string{recorder: {path}})
+		require.NoError(t, err)
+		return recorder.got
+	}
+
+	for _, path := range []string{dir, sub} {
+		got := extract(path, true)
+		require.Equal(t, commit.String(), got.CommitHash, path)
+		require.Equal(t, "v1.2.3", got.Version, path)
+		require.True(t, when.Equal(got.CommitTime), path)
+		require.Equal(t, []string{"v1.2.3"}, got.Tags, path)
+		require.Equal(t, path, got.WorkDir)
+	}
+
+	// Not asked to read it
+	require.Empty(t, extract(sub, false).CommitHash)
+
+	// In no repository
+	got := extract(t.TempDir(), true)
+	require.Empty(t, got.CommitHash)
+	require.Empty(t, got.Version)
+	require.True(t, got.CommitTime.IsZero())
 }
