@@ -228,3 +228,31 @@ func TestExtractCodeBasesReadsTheRepositoryAbove(t *testing.T) {
 	require.Empty(t, got.Version)
 	require.True(t, got.CommitTime.IsZero())
 }
+
+// The path of a codebase from the directory read is written with forward
+// slashes on every system: a codebase more than one directory down has
+// the same id on Windows as anywhere else.
+func TestRelativePathUsesForwardSlashes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	impl := &defaultImplementation{}
+
+	got, err := impl.RelativePath(dir, filepath.Join(dir, "services", "api"))
+	require.NoError(t, err)
+	require.Equal(t, "services/api", got)
+
+	got, err = impl.RelativePath(dir, dir)
+	require.NoError(t, err)
+	require.Equal(t, ".", got)
+
+	// And so the codebase can be listed and named
+	write(t, filepath.Join(dir, "services", "api", "composer.lock"), []byte(`{"packages": []}`))
+	write(t, filepath.Join(dir, "services", "api", "composer.json"), []byte(`{"name": "example/api"}`))
+	unpacker := NewUnpacker()
+	unpacker.Options.ReadGitVersion = false
+	codebases, err := unpacker.ListCodebases(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, codebases, 1)
+	require.Equal(t, "php:services/api", codebases[0].ID)
+	require.Equal(t, "services/api", codebases[0].Path)
+}

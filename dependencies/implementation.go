@@ -33,7 +33,8 @@ type unpackerImplementation interface {
 	// the resulting nodelists, each with the context its decomposer reads in.
 	ExtractCodeBases(context.Context, *Options, map[api.Decomposer][]string) ([]*api.Extraction, error)
 
-	// RelativePath computes the relative path from base to target.
+	// RelativePath computes the relative path from base to target, with
+	// forward slashes on every system.
 	RelativePath(base, target string) (string, error)
 }
 
@@ -208,7 +209,8 @@ func indexFiles(ctx context.Context, opts *Options, nl *sbom.NodeList, dir strin
 	return nil
 }
 
-// RelativePath computes the relative path from base to target.
+// RelativePath computes the relative path from base to target, with
+// forward slashes on every system.
 // Returns "." for the root directory, otherwise returns the relative path without "./" prefix.
 func (di *defaultImplementation) RelativePath(base, target string) (string, error) {
 	absBase, err := filepath.Abs(base)
@@ -225,5 +227,8 @@ func (di *defaultImplementation) RelativePath(base, target string) (string, erro
 		return "", fmt.Errorf("computing relative path: %w", err)
 	}
 
-	return relPath, nil
+	// The path names a codebase, in its id and in what is said of it, the
+	// same on every system: with forward slashes, also where the system
+	// separates directories otherwise.
+	return filepath.ToSlash(relPath), nil
 }
