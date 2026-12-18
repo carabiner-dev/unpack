@@ -33,7 +33,8 @@ type unpackerImplementation interface {
 	// the resulting nodelists, each with the context its decomposer reads in.
 	ExtractCodeBases(context.Context, *Options, map[api.Decomposer][]string) ([]*api.Extraction, error)
 
-	// RelativePath computes the relative path from base to target.
+	// RelativePath computes the relative path from base to target, with
+	// forward slashes on every system.
 	RelativePath(base, target string) (string, error)
 }
 
@@ -169,26 +170,8 @@ func (di *defaultImplementation) ExtractCodeBases(
 
 			// Index the source files if the options is set
 			if opts.IndexFiles {
-				log := logging.FromContext(ctx)
-				log.Debugf("indexing all files in %s", cbPath)
-				fsd, err := filesystem.New()
-				if err != nil {
-					return nil, fmt.Errorf("creating fs decomposer: %w", err)
-				}
-				fsd.Options.IgnorePatterns = append(fsd.Options.IgnorePatterns, opts.IgnorePatterns...)
-				fsd.Options.NoGitignore = !opts.UseGitIgnore
-
-				nlFiles, err := fsd.IndexFSWithContext(ctx, os.DirFS(cbPath))
-				if err != nil {
-					return nil, fmt.Errorf("indexing filesystem: %w", err)
-				}
-
-				log.Debugf("read data from %d files", len(nlFiles.GetRootElements()))
-
-				// Mix the resulting nodes into the code nodelist
-				err = nl.RelateNodeListAtID(nlFiles, nl.GetRootElements()[0], sbom.Edge_contains)
-				if err != nil {
-					return nil, fmt.Errorf("adding file nodes: %w", err)
+				if err := indexFiles(ctx, opts, nl, cbPath); err != nil {
+					return nil, err
 				}
 			}
 			extraction := api.NewExtraction(nl)
@@ -199,7 +182,35 @@ func (di *defaultImplementation) ExtractCodeBases(
 	return ret, nil
 }
 
-// RelativePath computes the relative path from base to target.
+// indexFiles lists the files under a directory in a node list, as the
+// options say to read them, each named by its path from the directory.
+// They hang from the first root of the list, which contains them.
+func indexFiles(ctx context.Context, opts *Options, nl *sbom.NodeList, dir string) error {
+	log := logging.FromContext(ctx)
+	log.Debugf("indexing all files in %s", dir)
+	fsd, err := filesystem.New()
+	if err != nil {
+		return fmt.Errorf("creating fs decomposer: %w", err)
+	}
+	fsd.Options.IgnorePatterns = append(fsd.Options.IgnorePatterns, opts.IgnorePatterns...)
+	fsd.Options.NoGitignore = !opts.UseGitIgnore
+
+	nlFiles, err := fsd.IndexFSWithContext(ctx, os.DirFS(dir))
+	if err != nil {
+		return fmt.Errorf("indexing filesystem: %w", err)
+	}
+
+	log.Debugf("read data from %d files", len(nlFiles.GetRootElements()))
+
+	// Mix the resulting nodes into the code nodelist
+	if err := nl.RelateNodeListAtID(nlFiles, nl.GetRootElements()[0], sbom.Edge_contains); err != nil {
+		return fmt.Errorf("adding file nodes: %w", err)
+	}
+	return nil
+}
+
+// RelativePath computes the relative path from base to target, with
+// forward slashes on every system.
 // Returns "." for the root directory, otherwise returns the relative path without "./" prefix.
 func (di *defaultImplementation) RelativePath(base, target string) (string, error) {
 	absBase, err := filepath.Abs(base)
@@ -216,5 +227,8 @@ func (di *defaultImplementation) RelativePath(base, target string) (string, erro
 		return "", fmt.Errorf("computing relative path: %w", err)
 	}
 
-	return relPath, nil
+	// The path names a codebase, in its id and in what is said of it, the
+	// same on every system: with forward slashes, also where the system
+	// separates directories otherwise.
+	return filepath.ToSlash(relPath), nil
 }

@@ -171,19 +171,30 @@ func TestUnifyWorkspaceAtTheTop(t *testing.T) {
 	require.Empty(t, properties(roots[0], PropertyUnifiedCodebase))
 }
 
-// One codebase with one root is the root: nothing is unified, wherever
-// the codebase is.
-func TestUnifySoleRoot(t *testing.T) {
+// One codebase alone is unified like any other: the root is the
+// repository, which the codebase hangs from when it is in a directory and
+// which it is when it is at the top.
+func TestUnifyOneCodebase(t *testing.T) {
 	t.Parallel()
-	for _, codebasePath := range []string{".", "backend"} {
-		only := codebaseGraph("golang:"+codebasePath, codebasePath, "example.com/widgets")
-		result := Unify(testRepository, []CodebaseExtraction{only})
-		require.Same(t, only.Extraction, result)
-		roots := result.NodeList.GetRootNodes()
-		require.Len(t, roots, 1)
-		require.Equal(t, "example.com/widgets", roots[0].GetName())
-		require.Empty(t, properties(roots[0], PropertyUnifiedCodebase))
-	}
+
+	below := Unify(testRepository, []CodebaseExtraction{codebaseGraph("golang:backend", "backend", "example.com/widgets")})
+	roots := below.NodeList.GetRootNodes()
+	require.Len(t, roots, 1)
+	require.Equal(t, "Acme/Widgets", roots[0].GetName())
+	require.Equal(t, "pkg:github/acme/widgets@"+testRepository.Commit, roots[0].GetIdentifiers()[purlType])
+	require.Equal(t, []string{"example.com/widgets"}, targets(t, below.NodeList, roots[0].GetId(), sbom.Edge_contains))
+	require.Empty(t, properties(roots[0], PropertyUnifiedCodebase))
+	require.Len(t, below.NodeList.GetNodes(), 3)
+	require.Equal(t, []api.GenerationContext{api.ContextSource}, below.Contexts)
+
+	top := Unify(testRepository, []CodebaseExtraction{codebaseGraph("golang:.", ".", "example.com/widgets")})
+	roots = top.NodeList.GetRootNodes()
+	require.Len(t, roots, 1)
+	require.Equal(t, "Acme/Widgets", roots[0].GetName())
+	require.Equal(t, []string{"example.com/widgets-lib"}, targets(t, top.NodeList, roots[0].GetId(), sbom.Edge_dependsOn))
+	require.Equal(t, []string{"golang:."}, properties(roots[0], PropertyUnifiedCodebase))
+	require.Equal(t, []string{"example.com/widgets"}, properties(roots[0], PropertyUnifiedName))
+	require.Len(t, top.NodeList.GetNodes(), 2)
 }
 
 // Two codebases at the top are both the repository.
@@ -291,16 +302,22 @@ func TestRootsNameTheirCodebase(t *testing.T) {
 	}
 	require.Len(t, targets(t, unified.NodeList, roots[0].GetId(), sbom.Edge_contains), 1)
 
-	// Unified of the one codebase asked for: that codebase's graph.
+	// Unified of the one codebase asked for: the repository, holding it.
 	unified, err = unpacker.UnifiedExtraction(t.Context(), dir, testRepository, "ruby:tools")
 	require.NoError(t, err)
 	roots = unified.NodeList.GetRootNodes()
 	require.Len(t, roots, 1)
-	require.Equal(t, []string{"ruby:tools"}, properties(roots[0], api.PropertyCodebase))
+	require.Equal(t, "Acme/Widgets", roots[0].GetName())
+	require.Empty(t, properties(roots[0], api.PropertyCodebase))
+	contained := make([]string, 0, 1)
+	for _, node := range unified.NodeList.GetNodes() {
+		contained = append(contained, properties(node, api.PropertyCodebase)...)
+	}
+	require.Equal(t, []string{"ruby:tools"}, contained)
 	_, err = unpacker.UnifiedExtraction(t.Context(), dir, testRepository, "golang:.")
 	require.ErrorIs(t, err, ErrCodebaseNotFound)
 
-	// One codebase alone, unified: its own graph, naming it.
+	// One codebase alone at the top, unified: it is the repository.
 	single := t.TempDir()
 	write(t, filepath.Join(single, "composer.lock"), []byte(`{"packages": []}`))
 	write(t, filepath.Join(single, "composer.json"), []byte(`{"name": "example/app"}`))
@@ -308,7 +325,8 @@ func TestRootsNameTheirCodebase(t *testing.T) {
 	require.NoError(t, err)
 	roots = unified.NodeList.GetRootNodes()
 	require.Len(t, roots, 1)
-	require.Equal(t, "example/app", roots[0].GetName())
+	require.Equal(t, "Acme/Widgets", roots[0].GetName())
+	require.Equal(t, []string{"example/app"}, properties(roots[0], PropertyUnifiedName))
 	require.Equal(t, []string{"php:."}, properties(roots[0], api.PropertyCodebase))
 }
 
@@ -381,4 +399,67 @@ func TestRepositoryRevision(t *testing.T) {
 			require.Equal(t, tc.wantLocator, tc.repository.Locator(tc.subpath))
 		})
 	}
+}
+
+// A unified graph lists the files of the whole repository, once, from the
+// repository: those at its top, which belong to no codebase, as much as
+// those of a codebase in a directory, each under its path from the top.
+// Without the option it lists none.
+func TestUnifiedExtractionListsTheRepositoryFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "LICENSE"), []byte("license"))
+	write(t, filepath.Join(dir, "README.md"), []byte("readme"))
+	write(t, filepath.Join(dir, "app", "composer.lock"), []byte(`{"packages": []}`))
+	write(t, filepath.Join(dir, "app", "composer.json"), []byte(`{"name": "example/app"}`))
+	write(t, filepath.Join(dir, "app", "tools", "Gemfile.lock"),
+		[]byte("GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n"))
+
+	files := func(index bool, ids ...string) (names, fromRoot []string) {
+		unpacker := NewUnpacker()
+		unpacker.Options.ReadGitVersion = false
+		unpacker.Options.Networking = api.NetworkDisabled
+		unpacker.Options.IndexFiles = index
+		unified, err := unpacker.UnifiedExtraction(t.Context(), dir, testRepository, ids...)
+		require.NoError(t, err)
+		// The option is the caller's: it is as it was.
+		require.Equal(t, index, unpacker.Options.IndexFiles)
+
+		roots := unified.NodeList.GetRootNodes()
+		require.Len(t, roots, 1)
+		names = []string{}
+		for _, node := range unified.NodeList.GetNodes() {
+			if node.GetType() == sbom.Node_FILE {
+				names = append(names, node.GetName())
+			}
+		}
+		slices.Sort(names)
+		for _, e := range unified.NodeList.GetEdges() {
+			if e.GetFrom() != roots[0].GetId() || e.GetType() != sbom.Edge_contains {
+				continue
+			}
+			for _, to := range e.GetTo() {
+				if node := unified.NodeList.GetNodeByID(to); node.GetType() == sbom.Node_FILE {
+					fromRoot = append(fromRoot, node.GetName())
+				}
+			}
+		}
+		slices.Sort(fromRoot)
+		return names, fromRoot
+	}
+
+	want := []string{"LICENSE", "README.md", "app/composer.json", "app/composer.lock", "app/tools/Gemfile.lock"}
+
+	// Two codebases, one inside the other: no file is listed twice.
+	names, fromRoot := files(true)
+	require.Equal(t, want, names)
+	require.Equal(t, want, fromRoot)
+
+	// One codebase of the two: still the files of the repository.
+	names, fromRoot = files(true, "ruby:app/tools")
+	require.Equal(t, want, names)
+	require.Equal(t, want, fromRoot)
+
+	names, _ = files(false)
+	require.Empty(t, names)
 }

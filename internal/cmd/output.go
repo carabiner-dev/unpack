@@ -90,8 +90,7 @@ type attestedSource struct {
 //
 // The unified graph of a repository is about the repository: its one
 // subject is the repository at the commit (see Repository.RevisionPurl),
-// also when the tree holds a single codebase and the graph is rooted at
-// it.
+// which is also the root of the graph.
 func attestationSubjects(nl *sbom.NodeList, source *attestedSource) []*gintoto.ResourceDescriptor {
 	if source != nil && source.Unified && source.Repository.Commit != "" {
 		return []*gintoto.ResourceDescriptor{{

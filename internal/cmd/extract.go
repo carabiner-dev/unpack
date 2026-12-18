@@ -213,11 +213,11 @@ Usage patterns:
   %[1]s extract --multi -c golang:api -c npm:web -o sboms/
                                            An SBOM of each of those two
 
-With --unified a tree of one codebase gives that codebase's SBOM. With more
-than one, or a workspace, the SBOM describes the repository at its commit, read
-from git when the path is a repository. A codebase at the top of the repository
-is the repository itself: its dependencies are the repository's. One in a
-directory below is a component the repository contains.
+With --unified the SBOM describes the repository at its commit, read from git
+when the path is a repository, whether it holds one codebase or many. A
+codebase at the top of the repository is the repository itself: its
+dependencies are the repository's. One in a directory below is a component the
+repository contains. Without it, the SBOM of a codebase describes the codebase.
 
 When a codebase ID is provided (format: language:path), the search path defaults
 to the current directory.
