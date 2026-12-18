@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
 	gintoto "github.com/in-toto/attestation/go/v1"
+	"github.com/package-url/packageurl-go"
 	"github.com/policylabs/attestation"
 	"github.com/policylabs/collector/predicate/generic"
 	intoto "github.com/policylabs/collector/statement/intoto"
@@ -24,6 +26,7 @@ import (
 	"sigs.k8s.io/release-utils/version"
 
 	api "github.com/carabiner-dev/unpack/api/v1"
+	"github.com/carabiner-dev/unpack/dependencies"
 )
 
 type bcloser struct {
@@ -58,8 +61,124 @@ func predicateTypeFor(format formats.Format) (string, error) {
 	}
 }
 
-// nodeLlistToAttestation writes the nodelist to an attestation
-func nodeListToAttestation(wr io.WriteCloser, format formats.Format, nl *sbom.NodeList, opts ...documentOption) error {
+// attestedSource says where the code an attestation is about came from:
+// the repository it was read from at its revision. With it the subjects
+// of the attestation name the revision and say where to get it.
+type attestedSource struct {
+	// Repository is the repository and the revision it is at.
+	Repository dependencies.Repository
+
+	// Path is the directory that was read, relative to the top of the
+	// repository, with forward slashes. It is empty for the top.
+	Path string
+
+	// Unified says the graph is the unified one of the repository: the
+	// attestation is then about the repository, whatever its root is.
+	Unified bool
+}
+
+// attestationSubjects returns the subjects of the attestation of a node
+// list.
+//
+// They are its root nodes, each named by its package URL and with its
+// hashes for a digest. A root with no hashes is a codebase, and its digest
+// is the commit it was read at. Its package URL then states a version: the
+// one it has in the graph, which is the one its ecosystem knows the commit
+// by (a Go module's tag or pseudo-version), and the commit when it has
+// none. With a source the subject also says where to get the code: the VCS
+// locator of the revision, down to the directory of the codebase.
+//
+// The unified graph of a repository is about the repository: its one
+// subject is the repository at the commit (see Repository.RevisionPurl),
+// also when the tree holds a single codebase and the graph is rooted at
+// it.
+func attestationSubjects(nl *sbom.NodeList, source *attestedSource) []*gintoto.ResourceDescriptor {
+	if source != nil && source.Unified && source.Repository.Commit != "" {
+		return []*gintoto.ResourceDescriptor{{
+			Name:             source.Repository.RevisionPurl(),
+			Digest:           map[string]string{commitAlgorithm: source.Repository.Commit},
+			DownloadLocation: source.Repository.Locator(source.Path),
+		}}
+	}
+
+	subjects := []*gintoto.ResourceDescriptor{}
+	for _, n := range nl.GetRootNodes() {
+		sub := &gintoto.ResourceDescriptor{
+			Digest: map[string]string{},
+		}
+
+		for a, v := range n.GetHashes() {
+			if _, ok := sbom.HashAlgorithm_name[a]; !ok {
+				continue
+			}
+			sub.Digest[strings.ToLower(sbom.HashAlgorithm_name[a])] = v
+		}
+
+		// If the subject still has no hashes, then it's a codebase. Use the commit hash
+		commit := ""
+		if len(sub.GetDigest()) == 0 {
+			for _, ref := range n.GetExternalReferences() {
+				if ref.GetType() == sbom.ExternalReference_VCS {
+					for algo, h := range ref.GetHashes() {
+						sub.Digest[strings.ToLower(sbom.HashAlgorithm_name[algo])] = h
+					}
+				}
+			}
+			commit = sub.GetDigest()[commitAlgorithm]
+		}
+
+		sub.DownloadLocation = n.GetUrlDownload()
+		if sub.GetDownloadLocation() == "" && commit != "" && source != nil {
+			sub.DownloadLocation = source.Repository.Locator(path.Join(source.Path, codebasePath(n)))
+		}
+		sub.Name = versionedPurl(string(n.Purl()), n.GetVersion(), commit)
+		subjects = append(subjects, sub)
+	}
+	return subjects
+}
+
+// commitAlgorithm is the name the digest of a subject has when it is the
+// commit a codebase was read at.
+var commitAlgorithm = strings.ToLower(sbom.HashAlgorithm_name[int32(sbom.HashAlgorithm_SHA1)])
+
+// versionedPurl returns a package URL with a version: its own when it has
+// one, then the version given and then the commit. What is not a package
+// URL, or has nothing to take a version from, is returned as it is.
+func versionedPurl(purl, ver, commit string) string {
+	if ver == "" {
+		ver = commit
+	}
+	if purl == "" || ver == "" {
+		return purl
+	}
+	parsed, err := packageurl.FromString(purl)
+	if err != nil || parsed.Version != "" {
+		return purl
+	}
+	parsed.Version = ver
+	return parsed.ToString()
+}
+
+// codebasePath is the directory of the codebase a root node is of,
+// relative to the directory that was read: empty for one at its top, and
+// for a node that is the root of no codebase.
+func codebasePath(n *sbom.Node) string {
+	for _, p := range n.GetProperties() {
+		if p.GetName() != api.PropertyCodebase {
+			continue
+		}
+		if _, dir, err := dependencies.ParseCodebaseID(p.GetData()); err == nil && dir != "." {
+			return dir
+		}
+		return ""
+	}
+	return ""
+}
+
+// nodeLlistToAttestation writes the nodelist to an attestation. Its
+// subjects are those attestationSubjects gives: source says where the code
+// came from, and is nil when it was not read from a repository.
+func nodeListToAttestation(wr io.WriteCloser, format formats.Format, nl *sbom.NodeList, source *attestedSource, opts ...documentOption) error {
 	predicateType, err := predicateTypeFor(format)
 	if err != nil {
 		return err
@@ -69,36 +188,7 @@ func nodeListToAttestation(wr io.WriteCloser, format formats.Format, nl *sbom.No
 	att := intoto.NewStatement()
 	att.PredicateType = attestation.PredicateType(predicateType)
 
-	// Generate the subjects from the root nodes of the nodelist
-	for _, n := range nl.GetRootNodes() {
-		sub := gintoto.ResourceDescriptor{
-			Digest: map[string]string{},
-		}
-
-		if n.GetHashes() != nil {
-			for a, v := range n.GetHashes() {
-				if _, ok := sbom.HashAlgorithm_name[a]; !ok {
-					continue
-				}
-				sub.Digest[strings.ToLower(sbom.HashAlgorithm_name[a])] = v
-			}
-		}
-
-		// If the subject still has no hashes, then it's a codebase. Use the commit hash
-		if len(sub.GetDigest()) == 0 && n.GetExternalReferences() != nil {
-			for _, ref := range n.GetExternalReferences() {
-				if ref.GetType() == sbom.ExternalReference_VCS {
-					for algo, h := range ref.GetHashes() {
-						sub.Digest[strings.ToLower(sbom.HashAlgorithm_name[algo])] = h
-					}
-				}
-			}
-		}
-
-		sub.DownloadLocation = n.GetUrlDownload()
-		sub.Name = string(n.Purl())
-		att.Subject = append(att.Subject, &sub)
-	}
+	att.Subject = attestationSubjects(nl, source)
 
 	// TODO(puerco): Drop the bcloser for a plain buffer once
 	// https://github.com/protobom/protobom/pull/330 merges
@@ -127,10 +217,10 @@ func nodeListToAttestation(wr io.WriteCloser, format formats.Format, nl *sbom.No
 
 // nodeListToSignedAttestation creates an in-toto attestation from the nodelist
 // and signs it into a sigstore bundle using the provided signer.
-func nodeListToSignedAttestation(s *signer.Signer, wr io.WriteCloser, format formats.Format, nl *sbom.NodeList, opts ...documentOption) error {
+func nodeListToSignedAttestation(s *signer.Signer, wr io.WriteCloser, format formats.Format, nl *sbom.NodeList, source *attestedSource, opts ...documentOption) error {
 	// First, render the attestation to a buffer
 	buf := &bcloser{Buffer: bytes.Buffer{}}
-	if err := nodeListToAttestation(buf, format, nl, opts...); err != nil {
+	if err := nodeListToAttestation(buf, format, nl, source, opts...); err != nil {
 		return fmt.Errorf("rendering attestation: %w", err)
 	}
 

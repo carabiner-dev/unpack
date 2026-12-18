@@ -56,6 +56,42 @@ type Repository struct {
 	Version string
 }
 
+// RevisionPurl is the package URL of the repository at the revision the
+// tree is at, to name exactly what was read: on a forge with a package
+// URL type of its own (see forgePurlTypes) the version is the commit,
+// which the forge resolves, and elsewhere it is the version, with the
+// commit standing for it when there is none. It is empty for a repository
+// with neither a URL nor a name.
+func (repository Repository) RevisionPurl() string {
+	host, repoPath := splitRepositoryURL(repository.URL)
+	name := repository.Name
+	if name == "" {
+		name = repoPath
+	}
+	version := repository.Version
+	if _, forge := forgePurlTypes[host]; (forge && repository.Commit != "") || version == "" {
+		version = repository.Commit
+	}
+	return repositoryPurl(host, repoPath, name, version)
+}
+
+// Locator is the VCS locator of the revision the tree is at, as SPDX
+// writes one: git+https://host/org/repo@commit, with #path after it for a
+// path inside the repository. A repository with no URL has none.
+func (repository Repository) Locator(subpath string) string {
+	if repository.URL == "" {
+		return ""
+	}
+	locator := "git+" + repository.URL
+	if repository.Commit != "" {
+		locator += "@" + repository.Commit
+	}
+	if subpath = strings.Trim(path.Clean("/"+subpath), "/"); subpath != "" {
+		locator += "#" + subpath
+	}
+	return locator
+}
+
 // CodebaseExtraction is the graph of one codebase of a tree.
 type CodebaseExtraction struct {
 	Codebase   CodebaseInfo

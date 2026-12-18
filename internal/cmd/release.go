@@ -149,9 +149,9 @@ Examples:
 
 			switch {
 			case opts.Sign:
-				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			case opts.Attest:
-				err = nodeListToAttestation(wr, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToAttestation(wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			default:
 				err = nodeListToSbom(wr, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			}

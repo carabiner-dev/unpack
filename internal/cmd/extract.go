@@ -410,7 +410,11 @@ func handleCodeBase(ctx context.Context, opts *extractOptions, s *signer.Signer,
 		return err
 	}
 
-	return writeExtraction(opts, s, extraction, id)
+	source, err := readSource(opts.Path)
+	if err != nil {
+		return err
+	}
+	return writeExtraction(opts, s, extraction, id, source)
 }
 
 // unifiedOutputID names the output of --unified where a codebase's id
@@ -428,7 +432,45 @@ func handleUnified(ctx context.Context, opts *extractOptions, s *signer.Signer, 
 	if err != nil {
 		return err
 	}
-	return writeExtraction(opts, s, extraction, unifiedOutputID)
+	return writeExtraction(opts, s, extraction, unifiedOutputID, &attestedSource{Repository: repository, Unified: true})
+}
+
+// readSource says where the code under a path comes from, for what is
+// attested about it: the git repository the path is in, at its top or
+// above it, with its revision, and where in it the path is. A path in no
+// repository has no source.
+func readSource(dir string) (*attestedSource, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving %q: %w", dir, err)
+	}
+	top := abs
+	for {
+		if info, serr := os.Stat(filepath.Join(top, ".git")); serr == nil && info.IsDir() {
+			break
+		}
+		parent := filepath.Dir(top)
+		if parent == top {
+			return nil, nil //nolint:nilnil // no repository is no source, and no error
+		}
+		top = parent
+	}
+
+	source := &attestedSource{}
+	if source.Repository.Version, source.Repository.Commit, err = git.RepoVersion(top); err != nil {
+		return nil, fmt.Errorf("reading the version of the repository: %w", err)
+	}
+	if source.Repository.URL, err = git.RemoteURL(top); err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(top, abs)
+	if err != nil {
+		return nil, fmt.Errorf("locating %q in its repository: %w", dir, err)
+	}
+	if rel != "." {
+		source.Path = filepath.ToSlash(rel)
+	}
+	return source, nil
 }
 
 // readRepository says which repository the path is, from git when it is
@@ -456,8 +498,9 @@ func readRepository(dir string) (dependencies.Repository, error) {
 
 // writeExtraction renders a graph as the options ask: stitched, with the
 // entities and references given, in the format and to the place chosen. id
-// names the output when it goes to a directory.
-func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Extraction, id string) error {
+// names the output when it goes to a directory, and source says where the
+// code came from, for the subjects of an attestation.
+func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Extraction, id string, source *attestedSource) error {
 	if extraction == nil || extraction.NodeList == nil {
 		return errors.New("no dependency data found")
 	}
@@ -503,9 +546,9 @@ func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Ext
 	var err error
 	switch {
 	case opts.Sign:
-		err = nodeListToSignedAttestation(s, wr, format, nodelist, authors, generation)
+		err = nodeListToSignedAttestation(s, wr, format, nodelist, source, authors, generation)
 	case opts.Attest:
-		err = nodeListToAttestation(wr, format, nodelist, authors, generation)
+		err = nodeListToAttestation(wr, format, nodelist, source, authors, generation)
 	default:
 		err = nodeListToSbom(wr, format, nodelist, authors, generation)
 	}

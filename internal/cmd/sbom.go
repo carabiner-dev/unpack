@@ -169,9 +169,9 @@ verified: their signatures are not checked here.
 			switch {
 			case opts.Sign:
 				s := signer.NewSigner()
-				err = nodeListToSignedAttestation(s, os.Stdout, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSignedAttestation(s, os.Stdout, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			case opts.Attest:
-				err = nodeListToAttestation(os.Stdout, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToAttestation(os.Stdout, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			default:
 				err = nodeListToSbom(os.Stdout, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
 			}

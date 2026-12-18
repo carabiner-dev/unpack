@@ -334,3 +334,51 @@ func TestSelectCodebases(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrCodebaseNotFound)
 }
+
+func TestRepositoryRevision(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		repository            Repository
+		subpath               string
+		wantPurl, wantLocator string
+	}{
+		{
+			name:        "on GitHub the commit is the version",
+			repository:  Repository{URL: "https://github.com/Org/Repo", Commit: "abc", Version: "v1.2.0"},
+			wantPurl:    "pkg:github/org/repo@abc",
+			wantLocator: "git+https://github.com/Org/Repo@abc",
+		},
+		{
+			name:        "a forge with no commit known keeps the version",
+			repository:  Repository{URL: "https://gitlab.com/group/project", Version: "v1.2.0"},
+			wantPurl:    "pkg:gitlab/group/project@v1.2.0",
+			wantLocator: "git+https://gitlab.com/group/project",
+		},
+		{
+			name:        "elsewhere the version stands, with a path",
+			repository:  Repository{URL: "https://git.example.com/team/tool", Commit: "abc", Version: "v2.0.0"},
+			subpath:     "./services/api/",
+			wantPurl:    "pkg:generic/team/tool@v2.0.0",
+			wantLocator: "git+https://git.example.com/team/tool@abc#services/api",
+		},
+		{
+			name:        "elsewhere, with no version, the commit stands for it",
+			repository:  Repository{URL: "https://git.example.com/team/tool", Commit: "abc"},
+			subpath:     ".",
+			wantPurl:    "pkg:generic/team/tool@abc",
+			wantLocator: "git+https://git.example.com/team/tool@abc",
+		},
+		{
+			name:       "a directory that is no repository",
+			repository: Repository{Name: "widgets"},
+			wantPurl:   "pkg:generic/widgets",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.wantPurl, tc.repository.RevisionPurl())
+			require.Equal(t, tc.wantLocator, tc.repository.Locator(tc.subpath))
+		})
+	}
+}
