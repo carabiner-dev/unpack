@@ -137,6 +137,7 @@ func Execute() {
 	addSBOM(rootCmd)
 	addLs(rootCmd)
 	addRelease(rootCmd)
+	addConfig(rootCmd)
 	rootCmd.AddCommand(version.WithFont("doom"))
 
 	// cobra has printed the error by now.

@@ -33,6 +33,24 @@ codebases:
       documentation: https://pkg.go.dev/${COMPONENT_NAME}
 ```
 
+## Starting one
+
+`unpack config init` writes a configuration to start from in the current
+directory: every field there is, each with an example value and a comment
+saying what it is for, all of it commented out. The file configures nothing
+until you uncomment the settings you want.
+
+```bash
+unpack config init          # .unpack.yaml, the file of a repository
+unpack config init --org    # unpack.yaml, the file of an organization
+unpack config init -o -     # to the standard output
+```
+
+A setting is commented out with a `#` right before it, and an explanation
+starts with `# `. Uncomment a setting together with the sections it is in
+(`component:`, `references:`). A file that is already there is left alone
+unless `--force` is given.
+
 ## Where it is read from
 
 | | By default | Somewhere else | Turned off |
