@@ -67,6 +67,6 @@ jobs:
         run: |
           # GoReleaser leaves a copy of the module in dist/ (gomod.proxy),
           # which is not a codebase of the repository.
-          go run . extract . --ignore=testdata --ignore=dist -f spdx > /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx.json
-          gh release upload ${{ steps.tag.outputs.tag_name }} /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx.json
+          go run . extract . --ignore=testdata --ignore=dist -f spdx3 > /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx3.json
+          gh release upload ${{ steps.tag.outputs.tag_name }} /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx3.json
           
