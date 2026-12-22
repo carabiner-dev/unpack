@@ -51,6 +51,35 @@ starts with `# `. Uncomment a setting together with the sections it is in
 (`component:`, `references:`). A file that is already there is left alone
 unless `--force` is given.
 
+## Seeing what is in effect
+
+`unpack config view` reads the configuration the way `unpack extract` does,
+with the same flags, and prints what comes of it: where the repository's
+file and the organization's were read from, the values of the variables of
+the repository, and the effective configuration, the repository's merged
+over its organization's.
+
+```bash
+unpack config view
+unpack config view path/to/repository
+unpack config view --org-config ../.github/unpack.yaml
+```
+
+When both were read, each value says where it came from:
+
+```yaml
+component:
+  homepage: https://widgets.example.com # repository, replaces the organization's
+  summary: Widgets # repository
+  copyright: Copyright Example Inc # organization
+  supplier: 'Organization: Example Inc' # organization, locked
+```
+
+What the repository set and lost to a lock is listed in the notes at the
+top. Variables are shown as they are written: what they are replaced with
+depends on the component each value is written on. The output is itself a
+configuration, which reads back as the effective one.
+
 ## Where it is read from
 
 | | By default | Somewhere else | Turned off |
