@@ -26,6 +26,11 @@ type Config struct {
 	// codebases, keyed by codebase identifier ("npm:dashboard") or by a
 	// pattern matching several ("golang:*").
 	Codebases Codebases `yaml:"codebases,omitempty"`
+
+	// Locked is the fields an organization's configuration keeps to
+	// itself, which a repository's cannot set. It means nothing in the
+	// configuration of a repository.
+	Locked *Locked `yaml:"locked,omitempty"`
 }
 
 // Document is the values of an SBOM document.
