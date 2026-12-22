@@ -454,7 +454,9 @@ func (eo *extRefOptions) ValidateFor(format string) error {
 
 // Apply adds the references to every root node of the list. Each node gets
 // its own copy, so a later change to one node's references does not leak
-// into another's.
+// into another's, and none it already has: a reference of the same type to
+// the same place (one the enrichment configuration wrote) is not added
+// again.
 func (eo *extRefOptions) Apply(nl *protosbom.NodeList) {
 	if len(eo.refs) == 0 || nl == nil {
 		return
@@ -466,6 +468,11 @@ func (eo *extRefOptions) Apply(nl *protosbom.NodeList) {
 	}
 	for _, n := range roots {
 		for _, ref := range eo.refs {
+			if slices.ContainsFunc(n.GetExternalReferences(), func(has *protosbom.ExternalReference) bool {
+				return has.GetType() == ref.GetType() && has.GetUrl() == ref.GetUrl()
+			}) {
+				continue
+			}
 			clone, ok := proto.Clone(ref).(*protosbom.ExternalReference)
 			if !ok {
 				continue

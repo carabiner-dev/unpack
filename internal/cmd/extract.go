@@ -43,6 +43,7 @@ type extractOptions struct {
 	extRefOptions
 	entityOptions
 	decomposerOptions
+	enrichOptions
 	IgnorePatterns       []string
 	Path                 string
 	Networking           string
@@ -75,6 +76,7 @@ func (ro *extractOptions) Validate() error {
 		ro.ValidateFor(ro.Format),
 		ro.ValidateEntitiesFor(ro.Format),
 		ro.ValidateDecomposers(),
+		ro.enrichOptions.Validate(),
 	}
 	if ro.Path == "" {
 		errs = append(errs, errors.New("path not defined"))
@@ -117,6 +119,7 @@ func (ro *extractOptions) AddFlags(cmd *cobra.Command) {
 	ro.stitchOptions.AddFlags(cmd)
 	ro.extRefOptions.AddFlags(cmd)
 	ro.entityOptions.AddFlags(cmd)
+	ro.enrichOptions.AddFlags(cmd)
 	ro.AddDecomposerFlags(cmd)
 
 	cmd.PersistentFlags().StringVarP(
@@ -335,6 +338,14 @@ to the current directory.
 				}
 			}
 
+			// What the repository and its organization configured to be
+			// written on its SBOMs. The tree view shows none of it.
+			if _, isSbom := opts.ProtobomFormat(); isSbom {
+				if err := opts.LoadEnrichment(cmd.Context(), opts.Path, opts.Networking == networkDisabled); err != nil {
+					return err
+				}
+			}
+
 			// Create the signer once if --sign is enabled so that the
 			// OIDC flow is not repeated for each codebase.
 			var s *signer.Signer
@@ -444,16 +455,9 @@ func readSource(dir string) (*attestedSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving %q: %w", dir, err)
 	}
-	top := abs
-	for {
-		if info, serr := os.Stat(filepath.Join(top, ".git")); serr == nil && info.IsDir() {
-			break
-		}
-		parent := filepath.Dir(top)
-		if parent == top {
-			return nil, nil //nolint:nilnil // no repository is no source, and no error
-		}
-		top = parent
+	top, found := repositoryTop(abs)
+	if !found {
+		return nil, nil //nolint:nilnil // no repository is no source, and no error
 	}
 
 	source := &attestedSource{}
@@ -508,6 +512,11 @@ func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Ext
 	if err := opts.Stitch(nodelist); err != nil {
 		return fmt.Errorf("stitching supplemental SBOMs: %w", err)
 	}
+	// The configured values first, so what the command line gives stands
+	// over them.
+	if err := opts.Enrich(nodelist); err != nil {
+		return err
+	}
 	opts.Apply(nodelist)
 	opts.ApplySupplier(nodelist)
 
@@ -542,15 +551,18 @@ func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Ext
 	}
 
 	// In what context the codebase was read is its decomposer's to say.
-	authors, generation := withAuthors(opts.DocumentAuthors()), withContexts(extraction.Contexts)
-	var err error
+	configured, err := opts.EnrichDocument(opts.DocumentAuthors())
+	if err != nil {
+		return err
+	}
+	document := append([]documentOption{withAuthors(opts.DocumentAuthors()), withContexts(extraction.Contexts)}, configured...)
 	switch {
 	case opts.Sign:
-		err = nodeListToSignedAttestation(s, wr, format, nodelist, source, authors, generation)
+		err = nodeListToSignedAttestation(s, wr, format, nodelist, source, document...)
 	case opts.Attest:
-		err = nodeListToAttestation(wr, format, nodelist, source, authors, generation)
+		err = nodeListToAttestation(wr, format, nodelist, source, document...)
 	default:
-		err = nodeListToSbom(wr, format, nodelist, authors, generation)
+		err = nodeListToSbom(wr, format, nodelist, document...)
 	}
 
 	if err != nil {

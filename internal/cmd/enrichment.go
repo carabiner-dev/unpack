@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: Copyright 2026 Carabiner Systems, Inc
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/carabiner-dev/command"
+	protosbom "github.com/protobom/protobom/pkg/sbom"
+	"github.com/spf13/cobra"
+
+	"github.com/carabiner-dev/unpack/enrich"
+	"github.com/carabiner-dev/unpack/internal/git"
+)
+
+// enrichOptions is the options set of the enrichment configuration: the
+// values a repository, and the organization it lives under, want written on
+// the SBOMs generated for it (the enrich package). The configurations are
+// read by default, from the file at the root of the repository and from the
+// organization's repository; the flags turn that off or say where else to
+// read them from.
+type enrichOptions struct {
+	config *command.OptionsSetConfig
+
+	// NoConfig reads no configuration at all, NoOrgConfig none of the
+	// organization.
+	NoConfig    bool
+	NoOrgConfig bool
+
+	// ConfigPath and OrgConfigPath are where to read the repository's
+	// configuration and the organization's from, in place of where they
+	// are by default: a file, a URL or a VCS locator.
+	ConfigPath    string
+	OrgConfigPath string
+
+	// loaded is the configuration of the run and target what it is applied
+	// with, once read. Both are nil when there is none.
+	loaded *enrich.Config
+	target *enrich.Target
+}
+
+var _ command.OptionsSet = (*enrichOptions)(nil)
+
+const (
+	flagNoConfig    = "no-config"
+	flagNoOrgConfig = "no-org-config"
+	flagConfig      = "config"
+	flagOrgConfig   = "org-config"
+)
+
+// Config returns the flag configuration of the enrichment options.
+func (eo *enrichOptions) Config() *command.OptionsSetConfig {
+	if eo.config == nil {
+		eo.config = &command.OptionsSetConfig{
+			Flags: map[string]command.FlagConfig{
+				flagNoConfig: {
+					Long: flagNoConfig,
+					Help: "do not read the enrichment configuration of the repository (" + enrich.RepositoryFile + ") nor its organization's",
+				},
+				flagNoOrgConfig: {
+					Long: flagNoOrgConfig,
+					Help: "do not read the enrichment configuration of the organization (" + enrich.OrganizationFile + " in its " + enrich.OrganizationRepository + " repository)",
+				},
+				flagConfig: {
+					Long: flagConfig,
+					Help: "enrichment configuration to read in place of the repository's " + enrich.RepositoryFile + ": a file, a URL or a VCS locator (git+https://host/org/repo@ref#path)",
+				},
+				flagOrgConfig: {
+					Long: flagOrgConfig,
+					Help: "enrichment configuration to read in place of the organization's: a file, a URL or a VCS locator",
+				},
+			},
+		}
+	}
+	return eo.config
+}
+
+// AddFlags adds the enrichment flags to a command.
+func (eo *enrichOptions) AddFlags(cmd *cobra.Command) {
+	flags := cmd.PersistentFlags()
+	flags.BoolVar(&eo.NoConfig, eo.Config().LongFlag(flagNoConfig), false, eo.Config().HelpText(flagNoConfig))
+	flags.BoolVar(&eo.NoOrgConfig, eo.Config().LongFlag(flagNoOrgConfig), false, eo.Config().HelpText(flagNoOrgConfig))
+	flags.StringVar(&eo.ConfigPath, eo.Config().LongFlag(flagConfig), "", eo.Config().HelpText(flagConfig))
+	flags.StringVar(&eo.OrgConfigPath, eo.Config().LongFlag(flagOrgConfig), "", eo.Config().HelpText(flagOrgConfig))
+}
+
+// Validate refuses the flags that contradict each other.
+func (eo *enrichOptions) Validate() error {
+	var errs []error
+	if eo.NoConfig && (eo.ConfigPath != "" || eo.OrgConfigPath != "") {
+		errs = append(errs, fmt.Errorf("--%s reads no enrichment configuration: it cannot be given with --%s or --%s", flagNoConfig, flagConfig, flagOrgConfig))
+	}
+	if eo.NoOrgConfig && eo.OrgConfigPath != "" {
+		errs = append(errs, fmt.Errorf("--%s cannot be given with --%s", flagNoOrgConfig, flagOrgConfig))
+	}
+	return errors.Join(errs...)
+}
+
+// LoadEnrichment reads the enrichment configuration for the code under a
+// directory: the one of the repository the directory is in and the one of
+// the organization the repository lives under. Offline, nothing is fetched.
+// What is read is kept to be applied to the run's outputs.
+func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir string, offline bool) error {
+	eo.loaded, eo.target = nil, nil
+	if eo.NoConfig {
+		return nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolving %q: %w", dir, err)
+	}
+
+	// The repository's configuration is at the top of the repository,
+	// wherever in it the directory read is. A directory in no repository
+	// is looked in itself.
+	target := &enrich.Target{ParseEntity: readEntity}
+	opts := &enrich.LoadOptions{
+		Dir: abs, Config: eo.ConfigPath, OrgConfig: eo.OrgConfigPath,
+		NoOrg: eo.NoOrgConfig, Offline: offline,
+	}
+	if top, found := repositoryTop(abs); found {
+		opts.Dir = top
+		if rel, rerr := filepath.Rel(top, abs); rerr == nil && rel != "." {
+			target.Path = filepath.ToSlash(rel)
+		}
+		if target.Variables, err = readEnrichmentVariables(top); err != nil {
+			return err
+		}
+		opts.Host, opts.Owner = target.Variables[enrich.VarHost], target.Variables[enrich.VarOwner]
+	}
+
+	loaded, err := enrich.Load(ctx, opts)
+	if err != nil {
+		return err
+	}
+	for _, warning := range loaded.Warnings {
+		cliLog().Warnf("enrichment configuration: %s", warning)
+	}
+	for _, location := range []string{loaded.Organization, loaded.Repository} {
+		if location != "" {
+			cliLog().Infof("read enrichment configuration from %s", location)
+		}
+	}
+	if loaded.Config != nil {
+		eo.loaded, eo.target = loaded.Config, target
+	}
+	return nil
+}
+
+// Enrich writes the configured values on the top level components of a
+// node list. Without a configuration it does nothing.
+func (eo *enrichOptions) Enrich(nl *protosbom.NodeList) error {
+	if eo.loaded == nil {
+		return nil
+	}
+	warnings, err := eo.loaded.Apply(nl, eo.target)
+	for _, warning := range warnings {
+		cliLog().Warnf("enrichment configuration: %s", warning)
+	}
+	if err != nil {
+		return fmt.Errorf("enrichment configuration: %w", err)
+	}
+	return nil
+}
+
+// EnrichDocument returns what the configuration sets on the document: its
+// comment, and its authors unless some were given (those of the command
+// line stand in place of the configured ones).
+func (eo *enrichOptions) EnrichDocument(given []*protosbom.Person) ([]documentOption, error) {
+	if eo.loaded == nil {
+		return nil, nil
+	}
+	comment, authors, warnings, err := eo.loaded.DocumentValues(eo.target)
+	for _, warning := range warnings {
+		cliLog().Warnf("enrichment configuration: %s", warning)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("enrichment configuration: %w", err)
+	}
+
+	var opts []documentOption
+	if comment != "" {
+		opts = append(opts, withComment(comment))
+	}
+	if len(given) == 0 && len(authors) > 0 {
+		people := make([]*protosbom.Person, 0, len(authors))
+		for _, author := range authors {
+			person, err := readEntity(author)
+			if err != nil {
+				return nil, fmt.Errorf("enrichment configuration: document: authors: %q: %w", author, err)
+			}
+			people = append(people, person)
+		}
+		opts = append(opts, withAuthors(people))
+	}
+	return opts, nil
+}
+
+// repositoryTop returns the top of the git repository a directory is in:
+// the directory itself or the nearest one above it that holds a .git
+// directory.
+func repositoryTop(abs string) (top string, found bool) {
+	top = abs
+	for {
+		if info, err := os.Stat(filepath.Join(top, ".git")); err == nil && info.IsDir() {
+			return top, true
+		}
+		parent := filepath.Dir(top)
+		if parent == top {
+			return "", false
+		}
+		top = parent
+	}
+}
+
+// readEnrichmentVariables reads from the repository at a directory the
+// values of the variables an enrichment configuration can reference.
+func readEnrichmentVariables(top string) (map[string]string, error) {
+	version, _, err := git.RepoVersion(top)
+	if err != nil {
+		return nil, fmt.Errorf("reading the version of the repository: %w", err)
+	}
+	remote, err := git.RemoteURL(top)
+	if err != nil {
+		return nil, err
+	}
+	revision, err := git.HeadRevision(top)
+	if err != nil {
+		return nil, fmt.Errorf("reading the revision of the repository: %w", err)
+	}
+	return enrichmentVariables(remote, version, revision), nil
+}
+
+// enrichmentVariables are the values of the variables of a repository and
+// the revision it is at. A repository with no origin has none of the
+// variables that say where it lives.
+func enrichmentVariables(remote, version string, revision *git.Revision) map[string]string {
+	vars := map[string]string{enrich.VarVersion: version}
+
+	if u, err := url.Parse(remote); err == nil && u.Hostname() != "" {
+		repoPath := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+		vars[enrich.VarHost] = strings.ToLower(u.Hostname())
+		vars[enrich.VarRepositoryURL] = strings.TrimSuffix(strings.TrimSuffix(remote, "/"), ".git")
+		vars[enrich.VarRepositoryPath] = repoPath
+		if repoPath != "" {
+			vars[enrich.VarRepository] = path.Base(repoPath)
+			if owner := path.Dir(repoPath); owner != "." {
+				vars[enrich.VarOwner] = owner
+			}
+		}
+	}
+
+	if revision != nil {
+		vars[enrich.VarCommit] = revision.Commit
+		vars[enrich.VarCommitShort] = revision.Commit
+		if len(revision.Commit) > 7 {
+			vars[enrich.VarCommitShort] = revision.Commit[:7]
+		}
+		if !revision.Time.IsZero() {
+			vars[enrich.VarCommitDate] = revision.Time.UTC().Format("2006-01-02")
+			vars[enrich.VarCommitYear] = revision.Time.UTC().Format("2006")
+		}
+		// The tag is the one the version comes from when the commit
+		// carries several, and the last of them otherwise.
+		switch {
+		case slices.Contains(revision.Tags, version):
+			vars[enrich.VarTag] = version
+		case len(revision.Tags) > 0:
+			vars[enrich.VarTag] = revision.Tags[len(revision.Tags)-1]
+		}
+	}
+	return vars
+}

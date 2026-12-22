@@ -39,12 +39,21 @@ const (
 // parseEntity reads a person or organization from its SPDX-like form. The
 // flag is the one the value was given to, for the error to name.
 func parseEntity(flag, raw string) (*protosbom.Person, error) {
-	invalid := func(problem string) error {
-		return fmt.Errorf(
-			"invalid --%s value %q: %s (want %s, e.g. --%s %s)",
-			flag, raw, problem, entityFormatHelp, flag, entityExample,
+	person, err := readEntity(raw)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"invalid --%s value %q: %w (want %s, e.g. --%s %s)",
+			flag, raw, err, entityFormatHelp, flag, entityExample,
 		)
 	}
+	return person, nil
+}
+
+// readEntity reads a person or organization from its SPDX-like form,
+// wherever the value comes from. Its error says what is wrong with the
+// value, for the caller to say where it was.
+func readEntity(raw string) (*protosbom.Person, error) {
+	invalid := errors.New
 
 	if strings.ContainsAny(raw, "\n\r") {
 		return nil, invalid("it spans more than one line")

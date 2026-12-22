@@ -248,6 +248,13 @@ func withAuthors(authors []*sbom.Person) documentOption {
 	}
 }
 
+// withComment sets the document's comment.
+func withComment(comment string) documentOption {
+	return func(doc *sbom.Document) {
+		doc.Metadata.Comment = comment
+	}
+}
+
 // contextComments say each generation context in words, for the formats
 // that have no field to state it in: at what point of the software's life
 // the document's data was read, and so what there was to read.
@@ -281,14 +288,19 @@ func withContexts(contexts []api.GenerationContext) documentOption {
 // commentContext writes the generation context into the document's comment
 // for the formats that cannot state it otherwise. CycloneDX has lifecycle
 // phases and SPDX 3 an SBOM type; SPDX 2 has neither, and a document that
-// says nothing of how it was made is one a reader cannot weigh.
+// says nothing of how it was made is one a reader cannot weigh. A comment
+// the document was given is kept, with the context after it.
 func commentContext(doc *sbom.Document, format formats.Format) {
-	if format.Type() != formats.SPDXFORMAT || format == formats.SPDX3JSON || doc.GetMetadata().GetComment() != "" {
+	if format.Type() != formats.SPDXFORMAT || format == formats.SPDX3JSON {
 		return
 	}
+	given := doc.GetMetadata().GetComment()
 	comments := []string{}
+	if given != "" {
+		comments = append(comments, given)
+	}
 	for _, documentType := range doc.GetMetadata().GetDocumentTypes() {
-		if comment, ok := contextComments[documentType.GetType()]; ok {
+		if comment, ok := contextComments[documentType.GetType()]; ok && !strings.Contains(given, comment) {
 			comments = append(comments, comment)
 		}
 	}
