@@ -129,7 +129,7 @@ func TestLoadEnrichment(t *testing.T) {
 	// Read from a directory below the top: the configuration is the
 	// repository's, and its codebases are named from the top.
 	opts := &enrichOptions{OrgConfigPath: org}
-	require.NoError(t, opts.LoadEnrichment(t.Context(), filepath.Join(dir, "apps"), true))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), filepath.Join(dir, "apps"), formatSPDX3, true))
 	require.NotNil(t, opts.loaded)
 	require.Equal(t, "apps", opts.target.Path)
 	require.Equal(t, "example", opts.target.Variables[enrich.VarOwner])
@@ -181,7 +181,7 @@ func TestLoadEnrichmentTurnedOff(t *testing.T) {
 
 	// --no-config reads nothing, and nothing is written.
 	opts := &enrichOptions{NoConfig: true}
-	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, true))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, formatSPDX3, true))
 	require.Nil(t, opts.loaded)
 	nl := node()
 	require.NoError(t, opts.Enrich(nl))
@@ -193,7 +193,7 @@ func TestLoadEnrichmentTurnedOff(t *testing.T) {
 	// By default the repository's is read; offline, the organization's
 	// is not looked for.
 	opts = &enrichOptions{}
-	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, true))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, formatSPDX3, true))
 	nl = node()
 	require.NoError(t, opts.Enrich(nl))
 	require.Equal(t, "https://example.com", nl.GetNodes()[0].GetUrlHome())
@@ -201,7 +201,7 @@ func TestLoadEnrichmentTurnedOff(t *testing.T) {
 
 	// A directory in no repository, with no configuration.
 	opts = &enrichOptions{NoOrgConfig: true}
-	require.NoError(t, opts.LoadEnrichment(t.Context(), t.TempDir(), false))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), t.TempDir(), formatSPDX3, false))
 	require.Nil(t, opts.loaded)
 
 	// A directory in no repository is looked in itself, and has no
@@ -209,7 +209,7 @@ func TestLoadEnrichmentTurnedOff(t *testing.T) {
 	bare := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bare, enrich.RepositoryFile),
 		[]byte("component:\n  homepage: https://example.com\n  comment: ${OWNER}\n"), 0o600))
-	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, false))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, formatSPDX3, false))
 	nl = node()
 	require.NoError(t, opts.Enrich(nl))
 	require.Equal(t, "https://example.com", nl.GetNodes()[0].GetUrlHome())
@@ -217,18 +217,18 @@ func TestLoadEnrichmentTurnedOff(t *testing.T) {
 
 	// A configuration that does not parse, or names an entity badly.
 	require.NoError(t, os.WriteFile(filepath.Join(bare, enrich.RepositoryFile), []byte("component:\n  name: x\n"), 0o600))
-	require.ErrorContains(t, opts.LoadEnrichment(t.Context(), bare, false), "field name not found")
+	require.ErrorContains(t, opts.LoadEnrichment(t.Context(), bare, formatSPDX3, false), "field name not found")
 	require.NoError(t, os.WriteFile(filepath.Join(bare, enrich.RepositoryFile), []byte("component:\n  supplier: Example\n"), 0o600))
-	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, false))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, formatSPDX3, false))
 	require.ErrorContains(t, opts.Enrich(node()), "supplier")
 	require.NoError(t, os.WriteFile(filepath.Join(bare, enrich.RepositoryFile), []byte("document:\n  authors: [Example]\n"), 0o600))
-	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, false))
+	require.NoError(t, opts.LoadEnrichment(t.Context(), bare, formatSPDX3, false))
 	_, err = opts.EnrichDocument(nil)
 	require.ErrorContains(t, err, "authors")
 
 	// A configuration given has to be there.
 	opts = &enrichOptions{ConfigPath: filepath.Join(bare, "nope.yaml"), NoOrgConfig: true}
-	require.ErrorIs(t, opts.LoadEnrichment(t.Context(), bare, false), enrich.ErrNotFound)
+	require.ErrorIs(t, opts.LoadEnrichment(t.Context(), bare, formatSPDX3, false), enrich.ErrNotFound)
 }
 
 // The comment a document is given is kept in SPDX 2, with the generation

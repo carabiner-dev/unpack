@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -91,4 +93,48 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("enrichment configuration: %w", err)
 	}
 	return conf, nil
+}
+
+// Configured returns what the configuration sets, anywhere in it: the
+// fields, by the names a configuration writes them with (those of the
+// document as "document.comment" and "document.authors"), and the types of
+// the references. Both are sorted.
+func (c *Config) Configured() (fields []string, references []ReferenceType) {
+	if c == nil {
+		return nil, nil
+	}
+	fieldSet, typeSet := map[string]bool{}, map[ReferenceType]bool{}
+	if c.Document != nil {
+		fieldSet[fieldDocumentComment] = c.Document.Comment != nil
+		fieldSet[fieldDocumentAuthors] = len(c.Document.Authors) > 0
+	}
+	components := []*Component{c.Component}
+	for _, component := range c.Codebases {
+		components = append(components, component)
+	}
+	for _, component := range components {
+		if component == nil {
+			continue
+		}
+		for _, field := range componentFields {
+			if *field.get(component) != nil {
+				fieldSet[field.name] = true
+			}
+		}
+		if len(component.Attribution) > 0 {
+			fieldSet[fieldAttribution] = true
+		}
+		for refType, set := range component.References {
+			if set != nil && len(set.Entries) > 0 {
+				typeSet[refType] = true
+			}
+		}
+	}
+	for field, set := range fieldSet {
+		if set {
+			fields = append(fields, field)
+		}
+	}
+	slices.Sort(fields)
+	return fields, slices.Sorted(maps.Keys(typeSet))
 }

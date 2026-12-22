@@ -341,7 +341,7 @@ to the current directory.
 			// What the repository and its organization configured to be
 			// written on its SBOMs. The tree view shows none of it.
 			if _, isSbom := opts.ProtobomFormat(); isSbom {
-				if err := opts.LoadEnrichment(cmd.Context(), opts.Path, opts.Networking == networkDisabled); err != nil {
+				if err := opts.LoadEnrichment(cmd.Context(), opts.Path, opts.Format, opts.Networking == networkDisabled); err != nil {
 					return err
 				}
 			}

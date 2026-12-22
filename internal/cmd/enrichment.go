@@ -108,8 +108,9 @@ func (eo *enrichOptions) Validate() error {
 // LoadEnrichment reads the enrichment configuration for the code under a
 // directory: the one of the repository the directory is in and the one of
 // the organization the repository lives under. Offline, nothing is fetched.
-// What is read is kept to be applied to the run's outputs.
-func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir string, offline bool) error {
+// What is read is kept to be applied to the run's outputs, and what of it
+// the format they are written in does not keep is warned of.
+func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string, offline bool) error {
 	eo.loaded, eo.target = nil, nil
 	if eo.NoConfig {
 		return nil
@@ -152,6 +153,9 @@ func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir string, offline
 	}
 	if loaded.Config != nil {
 		eo.loaded, eo.target = loaded.Config, target
+		for _, warning := range formatLossWarnings(format, loaded.Config) {
+			cliLog().Warnf("enrichment configuration: %s", warning)
+		}
 	}
 	return nil
 }
