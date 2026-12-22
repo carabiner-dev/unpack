@@ -58,8 +58,32 @@ A forge answers the same for a repository that does not exist and for a
 private one read without credentials, so an owner with no `.github`
 repository is reported with a warning and the run goes on.
 
-Only `unpack extract` reads the configuration, and only when writing an
-SBOM: the tree view shows none of it.
+`unpack extract` reads the configuration only when writing an SBOM: the
+tree view shows none of it.
+
+### The other commands
+
+`unpack image`, `unpack artifact` and `unpack sbom` take something that is
+not a repository, and nothing says which repository, or which owner, an
+image or a document belongs to. They look for no configuration, neither a
+repository's nor an organization's: they read the ones given with `--config`
+and `--org-config`, and have no flags to turn them off.
+
+```bash
+# In the checkout the image was built from
+unpack image --format spdx3 --config .unpack.yaml ghcr.io/example/widgets:v1.2.3
+```
+
+The variables of the repository are those of the git repository the command
+runs in, when it runs in one; elsewhere they are empty, and the values
+referencing them are not written. `component` goes on the roots of the
+output. `codebases` applies where a root says which codebase it is, which
+those of an image or an artifact do not.
+
+What a root can hold depends on what it is: an artifact is a file, and the
+formats have no homepage, supplier or external references for a file.
+
+`unpack release` does not read a configuration.
 
 ## What can be set
 

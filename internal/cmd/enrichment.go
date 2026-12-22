@@ -18,6 +18,7 @@ import (
 	protosbom "github.com/protobom/protobom/pkg/sbom"
 	"github.com/spf13/cobra"
 
+	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/enrich"
 	"github.com/carabiner-dev/unpack/internal/git"
 )
@@ -42,6 +43,11 @@ type enrichOptions struct {
 	ConfigPath    string
 	OrgConfigPath string
 
+	// givenOnly is set by the commands whose input is no repository (an
+	// image, an artifact, an SBOM): nothing says where its configuration
+	// would be, so none is looked for and only one that is given is read.
+	givenOnly bool
+
 	// loaded is the configuration of the run and target what it is applied
 	// with, once read. Both are nil when there is none.
 	loaded *enrich.Config
@@ -59,6 +65,21 @@ const (
 
 // Config returns the flag configuration of the enrichment options.
 func (eo *enrichOptions) Config() *command.OptionsSetConfig {
+	if eo.config == nil && eo.givenOnly {
+		const given = ": a file, a URL or a VCS locator (git+https://host/org/repo@ref#path). None is read unless given; its repository variables are those of the git repository the command runs in"
+		eo.config = &command.OptionsSetConfig{
+			Flags: map[string]command.FlagConfig{
+				flagConfig: {
+					Long: flagConfig,
+					Help: "enrichment configuration to write on the top level components of the output" + given,
+				},
+				flagOrgConfig: {
+					Long: flagOrgConfig,
+					Help: "enrichment configuration of the organization, the base of the one given with --" + flagConfig + given,
+				},
+			},
+		}
+	}
 	if eo.config == nil {
 		eo.config = &command.OptionsSetConfig{
 			Flags: map[string]command.FlagConfig{
@@ -93,6 +114,16 @@ func (eo *enrichOptions) AddFlags(cmd *cobra.Command) {
 	flags.StringVar(&eo.OrgConfigPath, eo.Config().LongFlag(flagOrgConfig), "", eo.Config().HelpText(flagOrgConfig))
 }
 
+// AddGivenFlags adds the enrichment flags of a command whose input is no
+// repository: the ones naming a configuration to read. None is looked for,
+// so there is nothing to turn off.
+func (eo *enrichOptions) AddGivenFlags(cmd *cobra.Command) {
+	eo.givenOnly = true
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&eo.ConfigPath, eo.Config().LongFlag(flagConfig), "", eo.Config().HelpText(flagConfig))
+	flags.StringVar(&eo.OrgConfigPath, eo.Config().LongFlag(flagOrgConfig), "", eo.Config().HelpText(flagOrgConfig))
+}
+
 // Validate refuses the flags that contradict each other.
 func (eo *enrichOptions) Validate() error {
 	var errs []error
@@ -105,14 +136,30 @@ func (eo *enrichOptions) Validate() error {
 	return errors.Join(errs...)
 }
 
+// ValidateEnrichmentFor refuses also a configuration given that has nowhere
+// to go: the tree view shows none of it, so naming one with it is a
+// mistake, as asking for external references is. A command that reads the
+// repository's configuration by default just does not read it then.
+func (eo *enrichOptions) ValidateEnrichmentFor(format string) error {
+	errs := []error{eo.Validate()}
+	if eo.givenOnly && (eo.ConfigPath != "" || eo.OrgConfigPath != "") && !slices.Contains(sbomFormats, format) {
+		errs = append(errs, errors.New("an enrichment configuration can only be written when output set to SPDX or CycloneDX"))
+	}
+	return errors.Join(errs...)
+}
+
 // LoadEnrichment reads the enrichment configuration for the code under a
 // directory: the one of the repository the directory is in and the one of
 // the organization the repository lives under. Offline, nothing is fetched.
+// For a command whose input is no repository, the directory is the one the
+// command runs in: it is not looked in for a configuration, only the ones
+// given are read, and its repository, when it is in one, is where the
+// variables of the repository come from.
 // What is read is kept to be applied to the run's outputs, and what of it
 // the format they are written in does not keep is warned of.
 func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string, offline bool) error {
 	eo.loaded, eo.target = nil, nil
-	if eo.NoConfig {
+	if eo.NoConfig || (eo.givenOnly && eo.ConfigPath == "" && eo.OrgConfigPath == "") {
 		return nil
 	}
 	abs, err := filepath.Abs(dir)
@@ -137,6 +184,13 @@ func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string,
 			return err
 		}
 		opts.Host, opts.Owner = target.Variables[enrich.VarHost], target.Variables[enrich.VarOwner]
+	}
+
+	if eo.givenOnly {
+		// The directory says nothing of the input: not where its
+		// configuration is, nor its organization's, nor where its
+		// codebases are.
+		opts.Dir, opts.Host, opts.Owner, target.Path = "", "", "", ""
 	}
 
 	loaded, err := enrich.Load(ctx, opts)
@@ -207,6 +261,17 @@ func (eo *enrichOptions) EnrichDocument(given []*protosbom.Person) ([]documentOp
 		opts = append(opts, withAuthors(people))
 	}
 	return opts, nil
+}
+
+// DocumentOptions returns what a document is written with: the authors
+// given, the contexts its data was read in and what the configuration sets
+// on it.
+func (eo *enrichOptions) DocumentOptions(authors []*protosbom.Person, contexts []api.GenerationContext) ([]documentOption, error) {
+	configured, err := eo.EnrichDocument(authors)
+	if err != nil {
+		return nil, err
+	}
+	return append([]documentOption{withAuthors(authors), withContexts(contexts)}, configured...), nil
 }
 
 // repositoryTop returns the top of the git repository a directory is in:

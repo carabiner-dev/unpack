@@ -14,6 +14,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/protobom/protobom/pkg/formats"
 	protosbom "github.com/protobom/protobom/pkg/sbom"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	api "github.com/carabiner-dev/unpack/api/v1"
@@ -69,6 +70,14 @@ func TestEnrichOptionsValidate(t *testing.T) {
 	require.Error(t, (&enrichOptions{NoConfig: true, ConfigPath: "a"}).Validate())
 	require.Error(t, (&enrichOptions{NoConfig: true, OrgConfigPath: "a"}).Validate())
 	require.Error(t, (&enrichOptions{NoOrgConfig: true, OrgConfigPath: "a"}).Validate())
+
+	// A configuration given to a command that reads none by default has
+	// to have somewhere to go.
+	require.Error(t, (&enrichOptions{givenOnly: true, ConfigPath: "a"}).ValidateEnrichmentFor(formatTree))
+	require.Error(t, (&enrichOptions{givenOnly: true, OrgConfigPath: "a"}).ValidateEnrichmentFor(formatTree))
+	require.NoError(t, (&enrichOptions{givenOnly: true, ConfigPath: "a"}).ValidateEnrichmentFor(formatSPDX))
+	require.NoError(t, (&enrichOptions{givenOnly: true}).ValidateEnrichmentFor(formatTree))
+	require.NoError(t, (&enrichOptions{ConfigPath: "a"}).ValidateEnrichmentFor(formatTree))
 }
 
 // enrichedRepository makes a git repository published at an origin, with a
@@ -278,4 +287,80 @@ func TestExtRefApplyOnce(t *testing.T) {
 	require.Len(t, root.GetExternalReferences(), 2)
 	require.Equal(t, "configured", root.GetExternalReferences()[0].GetComment())
 	require.Equal(t, protosbom.ExternalReference_WEBSITE, root.GetExternalReferences()[1].GetType())
+}
+
+// A command whose input is no repository reads only a configuration that
+// is given: the directory it runs in is not looked in, and says where the
+// repository variables come from.
+func TestLoadEnrichmentGivenOnly(t *testing.T) {
+	t.Parallel()
+	dir := enrichedRepository(t, repositoryEnrichment)
+	root := func() *protosbom.NodeList {
+		n := &protosbom.Node{Id: "root", Name: "widgets"}
+		api.SetCodebase(n, "npm:apps/dashboard")
+		return &protosbom.NodeList{Nodes: []*protosbom.Node{n}, RootElements: []string{"root"}}
+	}
+
+	// The repository's own file is not read.
+	opts := &enrichOptions{givenOnly: true}
+	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, formatSPDX3, false))
+	require.Nil(t, opts.loaded)
+	nl := root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Empty(t, nl.GetNodes()[0].GetUrlHome())
+
+	// One given is, with the variables of the repository the command
+	// runs in, also from a directory below its top. The codebases of the
+	// output are not below that directory.
+	given := filepath.Join(t.TempDir(), "given.yaml")
+	require.NoError(t, os.WriteFile(given, []byte(repositoryEnrichment), 0o600))
+	opts = &enrichOptions{givenOnly: true, ConfigPath: given}
+	require.NoError(t, opts.LoadEnrichment(t.Context(), filepath.Join(dir, "apps"), formatSPDX3, false))
+	require.Empty(t, opts.target.Path)
+	nl = root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Equal(t, "https://github.com/example/widgets/releases/tag/v1.2.3", nl.GetNodes()[0].GetUrlDownload())
+	require.Equal(t, "npm:apps/dashboard of example/widgets", nl.GetNodes()[0].GetSummary())
+
+	// The organization's is only the one given: the owner's is not
+	// looked for, which would need the network.
+	org := filepath.Join(t.TempDir(), "org.yaml")
+	require.NoError(t, os.WriteFile(org, []byte(organizationEnrichment), 0o600))
+	opts = &enrichOptions{givenOnly: true, OrgConfigPath: org}
+	require.NoError(t, opts.LoadEnrichment(t.Context(), dir, formatSPDX3, false))
+	nl = root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Equal(t, "Example Inc", nl.GetNodes()[0].GetSuppliers()[0].GetName())
+	require.Empty(t, nl.GetNodes()[0].GetUrlHome())
+
+	// Outside a repository there are no repository variables.
+	opts = &enrichOptions{givenOnly: true, ConfigPath: given}
+	require.NoError(t, opts.LoadEnrichment(t.Context(), t.TempDir(), formatSPDX3, false))
+	nl = root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Equal(t, "https://example.com", nl.GetNodes()[0].GetUrlHome())
+	require.Empty(t, nl.GetNodes()[0].GetUrlDownload())
+
+	// One given has to be there.
+	opts = &enrichOptions{givenOnly: true, ConfigPath: filepath.Join(dir, "nope.yaml")}
+	require.ErrorIs(t, opts.LoadEnrichment(t.Context(), dir, formatSPDX3, false), enrich.ErrNotFound)
+}
+
+// The commands with no repository have the flags that name a
+// configuration, and not the ones that turn it off.
+func TestEnrichmentFlags(t *testing.T) {
+	t.Parallel()
+	root := &cobra.Command{Use: "unpack"}
+	addExtract(root)
+	addImage(root)
+	addArtifact(root)
+	addSBOM(root)
+	for _, sub := range root.Commands() {
+		flags := sub.PersistentFlags()
+		require.NotNil(t, flags.Lookup(flagConfig), sub.Name())
+		require.NotNil(t, flags.Lookup(flagOrgConfig), sub.Name())
+		require.Equal(t, sub.Name() == "extract", flags.Lookup(flagNoConfig) != nil, sub.Name())
+		require.Equal(t, sub.Name() == "extract", flags.Lookup(flagNoOrgConfig) != nil, sub.Name())
+	}
+	require.Len(t, root.Commands(), 4)
 }
