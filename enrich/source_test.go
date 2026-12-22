@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,11 @@ func TestReadURL(t *testing.T) {
 // directory, returning the locator prefix of its files.
 func gitRepository(t *testing.T, files map[string]string) string {
 	t.Helper()
+	// A file locator names a path as a URL, and the path of a Windows
+	// drive ("C:/...") does not read as one: the clone finds no repository.
+	if runtime.GOOS == "windows" {
+		t.Skip("local repositories are not read through file locators on Windows")
+	}
 	dir := t.TempDir()
 	repo, err := git.PlainInit(dir, false)
 	require.NoError(t, err)
@@ -178,11 +184,14 @@ func (f *fakeReader) read(_ context.Context, location string) ([]byte, error) {
 }
 
 const (
-	orgLocation  = "git+https://github.com/example/.github#unpack.yaml"
-	orgSample    = "component:\n  supplier: \"Organization: Example\"\n  homepage: https://example.com\nlocked: [supplier]\n"
-	repoSample   = "component:\n  homepage: https://repo.example.com\n  supplier: \"Organization: Other\"\n"
-	repoLocation = "/repo/.unpack.yaml"
+	orgLocation = "git+https://github.com/example/.github#unpack.yaml"
+	orgSample   = "component:\n  supplier: \"Organization: Example\"\n  homepage: https://example.com\nlocked: [supplier]\n"
+	repoSample  = "component:\n  homepage: https://repo.example.com\n  supplier: \"Organization: Other\"\n"
 )
+
+// repoLocation is where the configuration of the repository at /repo is
+// looked for, spelled the way the system spells paths.
+var repoLocation = filepath.Join("/repo", RepositoryFile)
 
 func TestLoad(t *testing.T) {
 	t.Parallel()
@@ -313,7 +322,7 @@ func TestLoad(t *testing.T) {
 			name:   "the repository's does not parse",
 			opts:   LoadOptions{Dir: "/repo"},
 			reader: fakeReader{data: map[string]string{repoLocation: "component:\n  name: x\n"}},
-			err:    "/repo/.unpack.yaml: parsing enrichment configuration",
+			err:    repoLocation + ": parsing enrichment configuration",
 		},
 		{
 			name:   "the organization's does not parse",
