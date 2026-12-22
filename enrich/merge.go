@@ -18,17 +18,31 @@ type componentField struct {
 
 // componentFields are the text fields of a component.
 var componentFields = []componentField{
-	{"homepage", func(c *Component) **string { return &c.Homepage }},
-	{"download_location", func(c *Component) **string { return &c.DownloadLocation }},
-	{"summary", func(c *Component) **string { return &c.Summary }},
-	{"description", func(c *Component) **string { return &c.Description }},
-	{"comment", func(c *Component) **string { return &c.Comment }},
-	{"copyright", func(c *Component) **string { return &c.Copyright }},
-	{"license_comments", func(c *Component) **string { return &c.LicenseComments }},
-	{"source_info", func(c *Component) **string { return &c.SourceInfo }},
-	{"supplier", func(c *Component) **string { return &c.Supplier }},
-	{"originator", func(c *Component) **string { return &c.Originator }},
+	{fieldHomepage, func(c *Component) **string { return &c.Homepage }},
+	{fieldDownloadLocation, func(c *Component) **string { return &c.DownloadLocation }},
+	{fieldSummary, func(c *Component) **string { return &c.Summary }},
+	{fieldDescription, func(c *Component) **string { return &c.Description }},
+	{fieldComment, func(c *Component) **string { return &c.Comment }},
+	{fieldCopyright, func(c *Component) **string { return &c.Copyright }},
+	{fieldLicenseComments, func(c *Component) **string { return &c.LicenseComments }},
+	{fieldSourceInfo, func(c *Component) **string { return &c.SourceInfo }},
+	{fieldSupplier, func(c *Component) **string { return &c.Supplier }},
+	{fieldOriginator, func(c *Component) **string { return &c.Originator }},
 }
+
+// The text fields of a component, as a configuration names them.
+const (
+	fieldHomepage         = "homepage"
+	fieldDownloadLocation = "download_location"
+	fieldSummary          = "summary"
+	fieldDescription      = "description"
+	fieldComment          = "comment"
+	fieldCopyright        = "copyright"
+	fieldLicenseComments  = "license_comments"
+	fieldSourceInfo       = "source_info"
+	fieldSupplier         = "supplier"
+	fieldOriginator       = "originator"
+)
 
 // The fields that are not a single text.
 const (
