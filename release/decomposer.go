@@ -159,6 +159,7 @@ func (d *Decomposer) buildNodeList(ref *Reference, md *Metadata, artifacts []*Ar
 	if vcs := vcsReference(ref, md); vcs != nil {
 		root.ExternalReferences = append(root.ExternalReferences, vcs)
 	}
+	root.UrlDownload = sourceLocator(ref, md)
 	nl.AddRootNode(root)
 
 	for _, artifact := range artifacts {
@@ -208,6 +209,27 @@ func releasePurl(ref *Reference, tag string) string {
 	return packageurl.NewPackageURL(
 		purlType, path.Dir(repo), path.Base(repo), tag, nil, "",
 	).ToString()
+}
+
+// sourceLocator says where the source of the release is downloaded from:
+// the VCS locator of the repository at the commit the release was built
+// from (git+https://host/org/repo@commit, as SPDX writes one), or at its
+// tag when the forge reports no commit, as for a tag deleted after the
+// release was published. The artifacts of the release say where each of
+// them is downloaded from; this is the release itself.
+func sourceLocator(ref *Reference, md *Metadata) string {
+	repoURL := md.RepoURL
+	if repoURL == "" {
+		repoURL = ref.RepoURL()
+	}
+	revision := md.Commit
+	if revision == "" {
+		revision = md.Tag
+	}
+	if revision == "" {
+		return "git+" + repoURL
+	}
+	return "git+" + repoURL + "@" + revision
 }
 
 // vcsReference builds the VCS external reference locating the commit the

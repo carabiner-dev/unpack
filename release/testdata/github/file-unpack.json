@@ -1,0 +1,9 @@
+{
+  "name": ".unpack.yaml",
+  "path": ".unpack.yaml",
+  "sha": "abc",
+  "size": 44,
+  "type": "file",
+  "encoding": "base64",
+  "content": "Y29tcG9uZW50OgogIGhvbWVwYWdlOi\nBodHRwczovL2V4YW1wbGUuY29tCg==\n"
+}

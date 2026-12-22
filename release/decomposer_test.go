@@ -128,6 +128,9 @@ func TestExtractReleaseGraph(t *testing.T) {
 	assert.Equal(t, "git+https://github.com/acme/widget@"+testCommit, vcs.GetUrl())
 	assert.Equal(t, testCommit, vcs.GetHashes()[int32(sbom.HashAlgorithm_SHA1)])
 
+	// The release is downloaded from its repository, at its commit.
+	assert.Equal(t, "git+https://github.com/acme/widget@"+testCommit, root.GetUrlDownload())
+
 	// The artifact nodes hang off the root through distributionArtifact edges.
 	edge := nl.GetEdgeByType(root.GetId(), sbom.Edge_distributionArtifact)
 	require.NotNil(t, edge)
@@ -201,6 +204,8 @@ func TestExtractRelease(t *testing.T) {
 					assert.Empty(t, node.GetExternalReferences())
 					if node.GetType() == sbom.Node_PACKAGE {
 						assert.Empty(t, node.GetHashes())
+						// With no commit, the tag says which revision.
+						assert.Equal(t, "git+https://github.com/acme/widget@v1.0.0", node.GetUrlDownload())
 					}
 				}
 			},
@@ -351,4 +356,24 @@ func TestDecomposerRequirements(t *testing.T) {
 	reqs := d.Requirements(opts)
 	require.Len(t, reqs, 1)
 	assert.Contains(t, reqs[0].Description(), "github.com")
+}
+
+func TestSourceLocator(t *testing.T) {
+	t.Parallel()
+	ref := &Reference{Forge: ForgeGitLab, Host: "gitlab.example.com", Repo: "group/sub/project"}
+	for _, tc := range []struct {
+		name     string
+		md       *Metadata
+		expected string
+	}{
+		{"commit", &Metadata{Tag: "v1", Commit: "abc123"}, "git+https://gitlab.example.com/group/sub/project@abc123"},
+		{"tag only", &Metadata{Tag: "v1"}, "git+https://gitlab.example.com/group/sub/project@v1"},
+		{"neither", &Metadata{}, "git+https://gitlab.example.com/group/sub/project"},
+		{"repository URL of the forge", &Metadata{Tag: "v1", Commit: "abc123", RepoURL: "https://gitlab.example.com/moved/project"}, "git+https://gitlab.example.com/moved/project@abc123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.expected, sourceLocator(ref, tc.md))
+		})
+	}
 }

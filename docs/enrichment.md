@@ -83,7 +83,30 @@ those of an image or an artifact do not.
 What a root can hold depends on what it is: an artifact is a file, and the
 formats have no homepage, supplier or external references for a file.
 
-`unpack release` does not read a configuration.
+### Releases
+
+`unpack release` knows the repository and the tag of the release it reads,
+and finds the configurations by itself, as `unpack extract` does: the
+repository's `.unpack.yaml` as it was at the tag the release was cut from,
+and `unpack.yaml` of the `.github` repository of its owner. It has the same
+four flags.
+
+```bash
+unpack release --format spdx3 github:example/widgets@v1.2.3
+```
+
+Both files are read through the API of the forge, one request each and no
+clone, with the token the release itself is read with (`GITHUB_TOKEN`,
+`GITLAB_TOKEN`). A forge answers the same for a file that is not there, a
+repository that does not exist and one the token may not read: any of them
+is no configuration, and nothing is said of it. Any other failure fails the
+run.
+
+The variables are those of the release: where the repository lives, the tag,
+which is also `VERSION`, and the commit. A release does not say when its
+commit was made, so `COMMIT_DATE` and `COMMIT_YEAR` are empty. `component`
+goes on the release, the root of the SBOM; `codebases` has nothing to apply
+to.
 
 ## What can be set
 

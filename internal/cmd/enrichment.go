@@ -21,6 +21,7 @@ import (
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/enrich"
 	"github.com/carabiner-dev/unpack/internal/git"
+	"github.com/carabiner-dev/unpack/release"
 )
 
 // enrichOptions is the options set of the enrichment configuration: the
@@ -193,6 +194,12 @@ func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string,
 		opts.Dir, opts.Host, opts.Owner, target.Path = "", "", "", ""
 	}
 
+	return eo.load(ctx, opts, target, format)
+}
+
+// load reads the configurations and keeps what they hold, with what it is
+// applied with, saying what the user should know of it.
+func (eo *enrichOptions) load(ctx context.Context, opts *enrich.LoadOptions, target *enrich.Target, format string) error {
 	loaded, err := enrich.Load(ctx, opts)
 	if err != nil {
 		return err
@@ -212,6 +219,63 @@ func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string,
 		}
 	}
 	return nil
+}
+
+// repositoryFileReader reads a file of a repository on a forge, at a
+// revision or at its default branch (release.ReadFile).
+type repositoryFileReader func(ctx context.Context, ref *release.Reference, revision, filePath string) ([]byte, error)
+
+// LoadReleaseEnrichment reads the enrichment configuration for a release:
+// the one of its repository, as it was at the tag the release was cut from,
+// and the one of the organization the repository lives under, both through
+// the API of the forge. The tag and the commit are those of the release as
+// it was read, which a reference to the latest release does not say. Its
+// variables are the ones a release has: where the repository lives, the tag,
+// which is also the version, and the commit, but not when it was committed.
+func (eo *enrichOptions) LoadReleaseEnrichment(ctx context.Context, format string, ref *release.Reference, tag, commit string, read repositoryFileReader) error {
+	eo.loaded, eo.target = nil, nil
+	if eo.NoConfig || ref == nil {
+		return nil
+	}
+	if read == nil {
+		read = release.ReadFile
+	}
+	source := func(repo *release.Reference, revision, filePath string) *enrich.Source {
+		location := repo.RepoURL() + " " + filePath
+		if revision != "" {
+			location = repo.RepoURL() + "@" + revision + " " + filePath
+		}
+		return &enrich.Source{
+			Location: location,
+			Read: func(ctx context.Context) ([]byte, error) {
+				data, err := read(ctx, repo, revision, filePath)
+				if errors.Is(err, release.ErrFileNotFound) {
+					return nil, fmt.Errorf("%w: %s", enrich.ErrNotFound, location)
+				}
+				return data, err
+			},
+		}
+	}
+
+	revision := &git.Revision{Commit: commit}
+	if tag != "" {
+		revision.Tags = []string{tag}
+	}
+	target := &enrich.Target{
+		ParseEntity: readEntity,
+		Variables:   enrichmentVariables(ref.RepoURL(), tag, revision),
+	}
+	opts := &enrich.LoadOptions{
+		Config: eo.ConfigPath, OrgConfig: eo.OrgConfigPath, NoOrg: eo.NoOrgConfig,
+		RepositorySource: source(ref, tag, enrich.RepositoryFile),
+	}
+	// The organization is the outermost group the repository is under, and
+	// its configuration is at the default branch of its own repository.
+	if owner, _, found := strings.Cut(ref.Repo, "/"); found && owner != "" {
+		org := &release.Reference{Forge: ref.Forge, Host: ref.Host, Repo: owner + "/" + enrich.OrganizationRepository}
+		opts.OrganizationSource = source(org, "", enrich.OrganizationFile)
+	}
+	return eo.load(ctx, opts, target, format)
 }
 
 // Enrich writes the configured values on the top level components of a

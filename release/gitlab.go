@@ -178,6 +178,25 @@ func glReleasePath(repo, tag string) string {
 	return fmt.Sprintf("projects/%s/releases/%s", project, url.PathEscape(tag))
 }
 
+// glStatusError is the error of a request the GitLab API answered with a
+// status that is not a success.
+type glStatusError struct {
+	code    int
+	status  string
+	path    string
+	message string
+}
+
+func (e *glStatusError) Error() string {
+	if e.message != "" {
+		return fmt.Sprintf("gitlab API returned %s querying %s: %s", e.status, e.path, e.message)
+	}
+	return fmt.Sprintf("gitlab API returned %s querying %s", e.status, e.path)
+}
+
+// notFound says if the API had nothing at the path.
+func (e *glStatusError) notFound() bool { return e.code == http.StatusNotFound }
+
 // apiGet performs a GET request against the v4 API of the GitLab instance at
 // host and decodes the JSON response into the value pointed to by into.
 func (b *GitLabBackend) apiGet(ctx context.Context, host, path string, into any) error {
@@ -203,10 +222,7 @@ func (b *GitLabBackend) apiGet(ctx context.Context, host, path string, into any)
 		errBody := &glErrorBody{}
 		//nolint:errcheck,gosec // the error body is a best-effort read
 		json.NewDecoder(io.LimitReader(resp.Body, glMaxErrorBody)).Decode(errBody)
-		if errBody.Message != "" {
-			return fmt.Errorf("gitlab API returned %s querying %s: %s", resp.Status, path, errBody.Message)
-		}
-		return fmt.Errorf("gitlab API returned %s querying %s", resp.Status, path)
+		return &glStatusError{code: resp.StatusCode, status: resp.Status, path: path, message: errBody.Message}
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {

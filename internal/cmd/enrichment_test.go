@@ -4,6 +4,9 @@
 package cmd
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +23,7 @@ import (
 	api "github.com/carabiner-dev/unpack/api/v1"
 	"github.com/carabiner-dev/unpack/enrich"
 	"github.com/carabiner-dev/unpack/internal/git"
+	"github.com/carabiner-dev/unpack/release"
 )
 
 func TestEnrichmentVariables(t *testing.T) {
@@ -355,12 +359,132 @@ func TestEnrichmentFlags(t *testing.T) {
 	addImage(root)
 	addArtifact(root)
 	addSBOM(root)
+	addRelease(root)
 	for _, sub := range root.Commands() {
 		flags := sub.PersistentFlags()
 		require.NotNil(t, flags.Lookup(flagConfig), sub.Name())
 		require.NotNil(t, flags.Lookup(flagOrgConfig), sub.Name())
-		require.Equal(t, sub.Name() == "extract", flags.Lookup(flagNoConfig) != nil, sub.Name())
-		require.Equal(t, sub.Name() == "extract", flags.Lookup(flagNoOrgConfig) != nil, sub.Name())
+		// Those that find a configuration by themselves can be told not to.
+		finds := sub.Name() == "extract" || sub.Name() == "release"
+		require.Equal(t, finds, flags.Lookup(flagNoConfig) != nil, sub.Name())
+		require.Equal(t, finds, flags.Lookup(flagNoOrgConfig) != nil, sub.Name())
 	}
-	require.Len(t, root.Commands(), 4)
+	require.Len(t, root.Commands(), 5)
+}
+
+// repositoryFiles answers the reads of files of repositories on a forge
+// from a table keyed by "repo@revision path", recording them.
+type repositoryFiles struct {
+	files map[string]string
+	errs  map[string]error
+	asked []string
+}
+
+func (f *repositoryFiles) read(_ context.Context, ref *release.Reference, revision, filePath string) ([]byte, error) {
+	key := ref.Forge + ":" + ref.Host + "/" + ref.Repo + "@" + revision + " " + filePath
+	f.asked = append(f.asked, key)
+	if err, ok := f.errs[key]; ok {
+		return nil, err
+	}
+	if data, ok := f.files[key]; ok {
+		return []byte(data), nil
+	}
+	return nil, fmt.Errorf("%w: %s", release.ErrFileNotFound, key)
+}
+
+func TestLoadReleaseEnrichment(t *testing.T) {
+	t.Parallel()
+	const (
+		commit   = "0123456789abcdef0123456789abcdef01234567"
+		repoFile = "github:github.com/example/widgets@v1.2.3 .unpack.yaml"
+		orgFile  = "github:github.com/example/.github@ unpack.yaml"
+	)
+	ref := &release.Reference{Forge: release.ForgeGitHub, Host: "github.com", Repo: "example/widgets"}
+	root := func() *protosbom.NodeList {
+		return &protosbom.NodeList{Nodes: []*protosbom.Node{{Id: "root", Name: "widgets", Version: "v1.2.3"}}, RootElements: []string{"root"}}
+	}
+
+	// Both by default: the repository's as it was at the tag, the
+	// organization's at its default branch.
+	files := &repositoryFiles{files: map[string]string{repoFile: repositoryEnrichment, orgFile: organizationEnrichment}}
+	opts := &enrichOptions{}
+	require.NoError(t, opts.LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read))
+	require.Equal(t, []string{repoFile, orgFile}, files.asked)
+	nl := root()
+	require.NoError(t, opts.Enrich(nl))
+	n := nl.GetNodes()[0]
+	require.Equal(t, "https://example.com", n.GetUrlHome())
+	require.Equal(t, "https://github.com/example/widgets/releases/tag/v1.2.3", n.GetUrlDownload())
+	// The organization locked the supplier.
+	require.Equal(t, "Example Inc", n.GetSuppliers()[0].GetName())
+	// A release does not say when its commit was made.
+	require.Empty(t, n.GetCopyright())
+	require.Equal(t, map[string]string{
+		enrich.VarHost: "github.com", enrich.VarOwner: "example", enrich.VarRepository: "widgets",
+		enrich.VarRepositoryPath: "example/widgets", enrich.VarRepositoryURL: "https://github.com/example/widgets",
+		enrich.VarCommit: commit, enrich.VarCommitShort: "0123456",
+		enrich.VarVersion: "v1.2.3", enrich.VarTag: "v1.2.3",
+	}, opts.target.Variables)
+
+	// Neither is there: no configuration, and no error.
+	files = &repositoryFiles{}
+	opts = &enrichOptions{}
+	require.NoError(t, opts.LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read))
+	require.Nil(t, opts.loaded)
+	require.Len(t, files.asked, 2)
+
+	// Under nested groups the organization is the outermost.
+	files = &repositoryFiles{}
+	nested := &release.Reference{Forge: release.ForgeGitLab, Host: "gitlab.example.com", Repo: "group/sub/project"}
+	require.NoError(t, (&enrichOptions{}).LoadReleaseEnrichment(t.Context(), formatSPDX3, nested, "v1", commit, files.read))
+	require.Equal(t, []string{
+		"gitlab:gitlab.example.com/group/sub/project@v1 .unpack.yaml",
+		"gitlab:gitlab.example.com/group/.github@ unpack.yaml",
+	}, files.asked)
+
+	// Turned off: nothing is read, or not the organization's.
+	files = &repositoryFiles{files: map[string]string{repoFile: repositoryEnrichment, orgFile: organizationEnrichment}}
+	opts = &enrichOptions{NoConfig: true}
+	require.NoError(t, opts.LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read))
+	require.Nil(t, opts.loaded)
+	require.Empty(t, files.asked)
+
+	opts = &enrichOptions{NoOrgConfig: true}
+	require.NoError(t, opts.LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read))
+	require.Equal(t, []string{repoFile}, files.asked)
+	nl = root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Equal(t, "Other", nl.GetNodes()[0].GetSuppliers()[0].GetName())
+
+	// One given is read in place of the repository's.
+	given := filepath.Join(t.TempDir(), "given.yaml")
+	require.NoError(t, os.WriteFile(given, []byte("component:\n  summary: Given\n"), 0o600))
+	files = &repositoryFiles{files: map[string]string{repoFile: repositoryEnrichment}}
+	opts = &enrichOptions{ConfigPath: given}
+	require.NoError(t, opts.LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read))
+	require.Equal(t, []string{orgFile}, files.asked)
+	nl = root()
+	require.NoError(t, opts.Enrich(nl))
+	require.Equal(t, "Given", nl.GetNodes()[0].GetSummary())
+	require.Empty(t, nl.GetNodes()[0].GetUrlHome())
+
+	// A failure to read one that is not "not there" fails the run, as
+	// does one that does not parse.
+	files = &repositoryFiles{errs: map[string]error{repoFile: errors.New("rate limited")}}
+	require.ErrorContains(t, (&enrichOptions{}).LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read), "rate limited")
+	files = &repositoryFiles{errs: map[string]error{orgFile: errors.New("rate limited")}}
+	require.ErrorContains(t, (&enrichOptions{}).LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read), "rate limited")
+	files = &repositoryFiles{files: map[string]string{repoFile: "component:\n  name: x\n"}}
+	err := (&enrichOptions{}).LoadReleaseEnrichment(t.Context(), formatSPDX3, ref, "v1.2.3", commit, files.read)
+	require.ErrorContains(t, err, "https://github.com/example/widgets@v1.2.3 .unpack.yaml")
+
+	// The tag and the commit come from the root of the release's graph.
+	nl = root()
+	nl.GetNodes()[0].Hashes = map[int32]string{int32(protosbom.HashAlgorithm_SHA1): commit}
+	tag, hash := releaseRevision(nl)
+	require.Equal(t, "v1.2.3", tag)
+	require.Equal(t, commit, hash)
+	tag, hash = releaseRevision(&protosbom.NodeList{})
+	require.Empty(t, tag)
+	require.Empty(t, hash)
 }
