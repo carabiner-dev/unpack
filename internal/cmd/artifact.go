@@ -26,6 +26,7 @@ type artifactCmdOptions struct {
 	stitchOptions
 	extRefOptions
 	entityOptions
+	enrichOptions
 	Output output.Options
 
 	// Path is the artifact to unpack, or a directory to scan for
@@ -52,6 +53,7 @@ func (ao *artifactCmdOptions) Validate() error {
 		ao.stitchOptions.Validate(),
 		ao.ValidateFor(ao.Format),
 		ao.ValidateEntitiesFor(ao.Format),
+		ao.ValidateEnrichmentFor(ao.Format),
 		ao.Output.Validate(),
 	)
 	return errors.Join(errs...)
@@ -67,6 +69,7 @@ func (ao *artifactCmdOptions) AddFlags(cmd *cobra.Command) {
 	ao.stitchOptions.AddFlags(cmd)
 	ao.extRefOptions.AddFlags(cmd)
 	ao.entityOptions.AddFlags(cmd)
+	ao.AddGivenFlags(cmd)
 	ao.Output.AddFlags(cmd)
 	cmd.PersistentFlags().StringVar(
 		&ao.Networking, "networking", networkEssential,
@@ -137,6 +140,11 @@ Usage patterns:
 			if err := opts.Validate(); err != nil {
 				return err
 			}
+			if _, isSbom := opts.ProtobomFormat(); isSbom {
+				if err := opts.LoadEnrichment(cmd.Context(), ".", opts.Format, opts.Networking == networkDisabled); err != nil {
+					return err
+				}
+			}
 			subject, err := opts.subject()
 			if err != nil {
 				return err
@@ -167,6 +175,11 @@ Usage patterns:
 				return fmt.Errorf("stitching supplemental SBOMs: %w", err)
 			}
 			opts.ReportUnused()
+			// The configured values first, so what the command line
+			// gives stands over them.
+			if err := opts.Enrich(nodelist); err != nil {
+				return err
+			}
 			opts.Apply(nodelist)
 			opts.ApplySupplier(nodelist)
 
@@ -183,13 +196,17 @@ Usage patterns:
 			wr := asWriteCloser(w)
 			defer wr.Close() //nolint:errcheck // best-effort close; render errors surface below
 
+			document, err := opts.DocumentOptions(opts.DocumentAuthors(), api.MergedContexts(extractions))
+			if err != nil {
+				return err
+			}
 			switch {
 			case opts.Sign:
-				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, document...)
 			case opts.Attest:
-				err = nodeListToAttestation(wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToAttestation(wr, format, nodelist, nil, document...)
 			default:
-				err = nodeListToSbom(wr, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSbom(wr, format, nodelist, document...)
 			}
 			if err != nil {
 				return fmt.Errorf("rendering SBOM: %w", err)

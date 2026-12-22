@@ -22,6 +22,7 @@ type sbomOptions struct {
 	stitchOptions
 	extRefOptions
 	entityOptions
+	enrichOptions
 	Path            string
 	Format          string
 	Attest          bool
@@ -50,7 +51,7 @@ func (ro *sbomOptions) Validate() error {
 	if ro.Attest && !slices.Contains(sbomFormats, ro.Format) {
 		errs = append(errs, fmt.Errorf("attestations can only be generated when output set to SPDX or CycloneDX"))
 	}
-	errs = append(errs, ro.stitchOptions.Validate(), ro.ValidateFor(ro.Format), ro.ValidateEntitiesFor(ro.Format))
+	errs = append(errs, ro.stitchOptions.Validate(), ro.ValidateFor(ro.Format), ro.ValidateEntitiesFor(ro.Format), ro.ValidateEnrichmentFor(ro.Format))
 
 	return errors.Join(errs...)
 }
@@ -60,6 +61,7 @@ func (ro *sbomOptions) AddFlags(cmd *cobra.Command) {
 	ro.stitchOptions.AddFlags(cmd)
 	ro.extRefOptions.AddFlags(cmd)
 	ro.entityOptions.AddFlags(cmd)
+	ro.AddGivenFlags(cmd)
 	cmd.PersistentFlags().StringVarP(
 		&ro.Path, "path", "p", "", "path to the sbom file",
 	)
@@ -122,6 +124,11 @@ verified: their signatures are not checked here.
 			if err := opts.Validate(); err != nil {
 				return err
 			}
+			if slices.Contains(sbomFormats, opts.Format) {
+				if err := opts.LoadEnrichment(cmd.Context(), ".", opts.Format, false); err != nil {
+					return err
+				}
+			}
 			unpacker := sbomunpack.NewUnpacker()
 
 			extractions, err := unpacker.Extractions(cmd.Context(), &sbomunpack.Subject{Path: opts.Path})
@@ -141,6 +148,11 @@ verified: their signatures are not checked here.
 				return fmt.Errorf("stitching supplemental SBOMs: %w", err)
 			}
 			opts.ReportUnused()
+			// The configured values first, so what the command line
+			// gives stands over them.
+			if err := opts.Enrich(nodelist); err != nil {
+				return err
+			}
 			opts.Apply(nodelist)
 			opts.ApplySupplier(nodelist)
 
@@ -166,14 +178,18 @@ verified: their signatures are not checked here.
 				return fmt.Errorf("invalid format")
 			}
 
+			document, err := opts.DocumentOptions(opts.DocumentAuthors(), api.MergedContexts(extractions))
+			if err != nil {
+				return err
+			}
 			switch {
 			case opts.Sign:
 				s := signer.NewSigner()
-				err = nodeListToSignedAttestation(s, os.Stdout, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSignedAttestation(s, os.Stdout, format, nodelist, nil, document...)
 			case opts.Attest:
-				err = nodeListToAttestation(os.Stdout, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToAttestation(os.Stdout, format, nodelist, nil, document...)
 			default:
-				err = nodeListToSbom(os.Stdout, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSbom(os.Stdout, format, nodelist, document...)
 			}
 
 			if err != nil {

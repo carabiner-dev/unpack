@@ -122,6 +122,30 @@ Dependencies get their suppliers from their ecosystem's own data; see
 [Suppliers](docs/decomposers/README.md#suppliers). The flags are also on
 `unpack sbom`, `unpack image`, `unpack artifact` and `unpack release`.
 
+**Example: Describe the Project in a Configuration File**
+```yaml
+# .unpack.yaml, at the top of the repository
+component:
+  homepage: https://example.com
+  supplier: "Organization: Example Inc (security@example.com)"
+  references:
+    issue-tracker: ${REPOSITORY_URL}/issues
+    security-policy: ${REPOSITORY_URL}/security/policy
+codebases:
+  "npm:dashboard":
+    homepage: https://dash.example.com
+```
+
+What no manifest holds, where to report an issue, the security policy, a
+copyright text, goes in an enrichment configuration, which `extract` reads
+by default and writes on the SBOM's top level components. An organization
+keeps one for all its repositories in `unpack.yaml` of its `.github`
+repository, and can lock the fields a repository may not change. `--config`
+and `--org-config` read them from a file, a URL or a VCS locator;
+`--no-config` and `--no-org-config` turn them off. See
+[Enrichment configuration](docs/enrichment.md) for the fields, the variables
+and what each format keeps.
+
 Every SBOM also states the context it was generated in, a source tree or
 something already built, as its decomposers report it; see
 [Generation context](docs/decomposers/README.md#generation-context).
