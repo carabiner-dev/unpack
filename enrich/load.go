@@ -47,13 +47,32 @@ type LoadOptions struct {
 	// empty, none is looked for.
 	Host, Owner string
 
+	// RepositorySource and OrganizationSource are where the two
+	// configurations are by default when that is not the file in Dir and
+	// the organization's repository: for a repository that is not on
+	// disk, the ways to read its file and its organization's. With one
+	// set, Dir, or Host and Owner, are not looked at. A location given
+	// (Config, OrgConfig) is still read in its place.
+	RepositorySource, OrganizationSource *Source
+
 	// Offline keeps the load off the network: the organization's
-	// configuration is not looked for, and a location given that needs
-	// the network is an error.
+	// configuration is not looked for, no Source is read, and a location
+	// given that needs the network is an error.
 	Offline bool
 
 	// read reads a location, Read unless a test replaces it.
 	read func(context.Context, string) ([]byte, error)
+}
+
+// Source is a configuration that is read some other way than Read does,
+// such as through the API of a forge.
+type Source struct {
+	// Location names where the configuration is, for the user to read.
+	Location string
+
+	// Read returns the data of the configuration. One that is not there
+	// is ErrNotFound, and then there is none.
+	Read func(context.Context) ([]byte, error)
 }
 
 // Loaded is the configuration of a run and where it was read from.
@@ -128,13 +147,20 @@ func Load(ctx context.Context, opts *LoadOptions) (*Loaded, error) {
 // the default file is not there.
 func loadRepository(ctx context.Context, opts *LoadOptions, read func(context.Context, string) ([]byte, error)) (*Config, string, error) {
 	location, given := opts.Config, true
-	if location == "" {
+	if location == "" && opts.RepositorySource != nil {
+		if opts.Offline {
+			return nil, "", nil
+		}
+		source := opts.RepositorySource
+		location, given = source.Location, false
+		read = func(ctx context.Context, _ string) ([]byte, error) { return source.Read(ctx) }
+	} else if location == "" {
 		if opts.Dir == "" {
 			return nil, "", nil
 		}
 		location, given = filepath.Join(opts.Dir, RepositoryFile), false
 	}
-	if opts.Offline && isRemote(location) {
+	if given && opts.Offline && isRemote(location) {
 		return nil, "", fmt.Errorf("reading the enrichment configuration at %s needs the network, which is disabled", location)
 	}
 
@@ -160,13 +186,19 @@ func loadOrganization(ctx context.Context, opts *LoadOptions, read func(context.
 		return nil, "", "", nil
 	}
 	location, given := opts.OrgConfig, true
-	if location == "" {
+	remote := isRemote(location)
+	if location == "" && opts.OrganizationSource != nil {
+		source := opts.OrganizationSource
+		location, given, remote = source.Location, false, true
+		read = func(ctx context.Context, _ string) ([]byte, error) { return source.Read(ctx) }
+	} else if location == "" {
 		location, given = OrganizationLocation(opts.Host, opts.Owner), false
 		if location == "" {
 			return nil, "", "", nil
 		}
+		remote = isRemote(location)
 	}
-	if opts.Offline && isRemote(location) {
+	if opts.Offline && remote {
 		if given {
 			return nil, "", "", fmt.Errorf("reading the organization's enrichment configuration at %s needs the network, which is disabled", location)
 		}

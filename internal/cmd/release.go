@@ -10,6 +10,7 @@ import (
 	"github.com/carabiner-dev/command/output"
 	"github.com/carabiner-dev/protograph"
 	"github.com/policylabs/signer"
+	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/spf13/cobra"
 
 	api "github.com/carabiner-dev/unpack/api/v1"
@@ -22,6 +23,7 @@ type releaseOptions struct {
 	formatOptions
 	stitchOptions
 	entityOptions
+	enrichOptions
 	Output output.Options
 
 	// Reference points at the release to unpack, parsed from the positional
@@ -39,6 +41,7 @@ func (ro *releaseOptions) Validate() error {
 		ro.formatOptions.Validate(),
 		ro.stitchOptions.Validate(),
 		ro.ValidateEntitiesFor(ro.Format),
+		ro.enrichOptions.Validate(),
 		ro.Output.Validate(),
 	)
 	return errors.Join(errs...)
@@ -49,7 +52,18 @@ func (ro *releaseOptions) AddFlags(cmd *cobra.Command) {
 	ro.formatOptions.AddFlags(cmd)
 	ro.stitchOptions.AddFlags(cmd)
 	ro.entityOptions.AddFlags(cmd)
+	ro.enrichOptions.AddFlags(cmd)
 	ro.Output.AddFlags(cmd)
+}
+
+// releaseRevision returns the tag and the commit of the release a graph
+// describes, which its root carries as its version and its hash.
+func releaseRevision(nl *sbom.NodeList) (tag, commit string) {
+	roots := nl.GetRootNodes()
+	if len(roots) == 0 {
+		return "", ""
+	}
+	return roots[0].GetVersion(), roots[0].GetHashes()[int32(sbom.HashAlgorithm_SHA1)]
 }
 
 func addRelease(parent *cobra.Command) {
@@ -128,10 +142,28 @@ Examples:
 				return errors.New("no release data found")
 			}
 			nodelist := lists[0]
+
+			// What the repository of the release and its organization
+			// configured to be written on its SBOMs, read as it was at
+			// the tag: the one the release turned out to be of, which a
+			// reference to the latest one does not name. The tree view
+			// shows none of it.
+			if _, isSbom := opts.ProtobomFormat(); isSbom {
+				tag, commit := releaseRevision(nodelist)
+				if err := opts.LoadReleaseEnrichment(cmd.Context(), opts.Format, opts.Reference, tag, commit, nil); err != nil {
+					return err
+				}
+			}
+
 			if err := opts.Stitch(nodelist); err != nil {
 				return fmt.Errorf("stitching supplemental SBOMs: %w", err)
 			}
 			opts.ReportUnused()
+			// The configured values first, so what the command line
+			// gives stands over them.
+			if err := opts.Enrich(nodelist); err != nil {
+				return err
+			}
 			opts.ApplySupplier(nodelist)
 
 			format, isSbom := opts.ProtobomFormat()
@@ -147,13 +179,17 @@ Examples:
 			wr := asWriteCloser(w)
 			defer wr.Close() //nolint:errcheck // best-effort close; render errors surface below
 
+			document, err := opts.DocumentOptions(opts.DocumentAuthors(), api.MergedContexts(extractions))
+			if err != nil {
+				return err
+			}
 			switch {
 			case opts.Sign:
-				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, document...)
 			case opts.Attest:
-				err = nodeListToAttestation(wr, format, nodelist, nil, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToAttestation(wr, format, nodelist, nil, document...)
 			default:
-				err = nodeListToSbom(wr, format, nodelist, withAuthors(opts.DocumentAuthors()), withContexts(api.MergedContexts(extractions)))
+				err = nodeListToSbom(wr, format, nodelist, document...)
 			}
 			if err != nil {
 				return fmt.Errorf("rendering SBOM: %w", err)
