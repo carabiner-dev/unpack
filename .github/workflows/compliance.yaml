@@ -1,0 +1,22 @@
+---
+name: compliance
+
+# Tells how the repository stands against the OSPS Baseline, at every push
+# to its default branch: the evidence about the repository is gathered and
+# evaluated, and the compliance report that comes out is signed and pushed
+# to the attestation store of the repository. The job links to the report
+# in its summary.
+on:
+  push:
+    branches:
+      - 'main'
+
+permissions: {}
+
+jobs:
+  osps-baseline:
+    permissions:
+      id-token: write     # To sign the attestations keyless
+      attestations: write # To push the results and the report to the attestation store
+      contents: read
+    uses: policylabs/actions/.github/workflows/osps-baseline.yaml@main # Unpinned as it is under evaluation
