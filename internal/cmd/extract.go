@@ -512,6 +512,10 @@ func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Ext
 	if err := opts.Stitch(nodelist); err != nil {
 		return fmt.Errorf("stitching supplemental SBOMs: %w", err)
 	}
+	// Where the code was read from is where to get it, which the
+	// configuration may say otherwise.
+	setDownloadLocations(nodelist, source)
+
 	// The configured values first, so what the command line gives stands
 	// over them.
 	if err := opts.Enrich(nodelist); err != nil {
