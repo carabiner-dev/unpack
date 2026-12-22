@@ -49,6 +49,12 @@ type enrichOptions struct {
 	// would be, so none is looked for and only one that is given is read.
 	givenOnly bool
 
+	// quiet keeps the load from logging what it read and what it warns
+	// of, for a command that shows it itself. result is all that the load
+	// returned, kept for such a command.
+	quiet  bool
+	result *enrich.Loaded
+
 	// loaded is the configuration of the run and target what it is applied
 	// with, once read. Both are nil when there is none.
 	loaded *enrich.Config
@@ -159,7 +165,7 @@ func (eo *enrichOptions) ValidateEnrichmentFor(format string) error {
 // What is read is kept to be applied to the run's outputs, and what of it
 // the format they are written in does not keep is warned of.
 func (eo *enrichOptions) LoadEnrichment(ctx context.Context, dir, format string, offline bool) error {
-	eo.loaded, eo.target = nil, nil
+	eo.loaded, eo.target, eo.result = nil, nil, nil
 	if eo.NoConfig || (eo.givenOnly && eo.ConfigPath == "" && eo.OrgConfigPath == "") {
 		return nil
 	}
@@ -204,6 +210,13 @@ func (eo *enrichOptions) load(ctx context.Context, opts *enrich.LoadOptions, tar
 	if err != nil {
 		return err
 	}
+	eo.result = loaded
+	if loaded.Config != nil {
+		eo.loaded, eo.target = loaded.Config, target
+	}
+	if eo.quiet {
+		return nil
+	}
 	for _, warning := range loaded.Warnings {
 		cliLog().Warnf("enrichment configuration: %s", warning)
 	}
@@ -213,7 +226,6 @@ func (eo *enrichOptions) load(ctx context.Context, opts *enrich.LoadOptions, tar
 		}
 	}
 	if loaded.Config != nil {
-		eo.loaded, eo.target = loaded.Config, target
 		for _, warning := range formatLossWarnings(format, loaded.Config) {
 			cliLog().Warnf("enrichment configuration: %s", warning)
 		}

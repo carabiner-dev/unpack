@@ -85,6 +85,11 @@ type Loaded struct {
 	// from, empty for the one that was not found.
 	Repository, Organization string
 
+	// RepositoryConfig and OrganizationConfig are the two as they were
+	// read, before they were merged: what Effective tells the origin of
+	// each value from. Each is nil when it was not found.
+	RepositoryConfig, OrganizationConfig *Config
+
 	// Warnings are what the user should know that is no error: the
 	// values left out because the organization locked them, and why no
 	// configuration of the organization was looked for or found.
@@ -138,7 +143,7 @@ func Load(ctx context.Context, opts *LoadOptions) (*Loaded, error) {
 		return loaded, nil
 	}
 	merged, warnings := Merge(org, repo)
-	loaded.Config = merged
+	loaded.Config, loaded.RepositoryConfig, loaded.OrganizationConfig = merged, repo, org
 	loaded.Warnings = append(loaded.Warnings, warnings...)
 	return loaded, nil
 }

@@ -142,7 +142,8 @@ by default and writes on the SBOM's top level components. An organization
 keeps one for all its repositories in `unpack.yaml` of its `.github`
 repository, and can lock the fields a repository may not change. `--config`
 and `--org-config` read them from a file, a URL or a VCS locator;
-`--no-config` and `--no-org-config` turn them off. See
+`--no-config` and `--no-org-config` turn them off. `unpack config init`
+writes a file to start from, with every field commented out. See
 [Enrichment configuration](docs/enrichment.md) for the fields, the variables
 and what each format keeps.
 

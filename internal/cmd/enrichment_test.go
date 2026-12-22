@@ -85,8 +85,9 @@ func TestEnrichOptionsValidate(t *testing.T) {
 }
 
 // enrichedRepository makes a git repository published at an origin, with a
-// tagged commit, a configuration at its top and a directory below.
-func enrichedRepository(t *testing.T, configuration string) string {
+// tagged commit, the configuration repositoryEnrichment at its top and a
+// directory below.
+func enrichedRepository(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	repo, err := gogit.PlainInit(dir, false)
@@ -95,7 +96,7 @@ func enrichedRepository(t *testing.T, configuration string) string {
 	require.NoError(t, err)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "apps", "dashboard"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, enrich.RepositoryFile), []byte(configuration), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, enrich.RepositoryFile), []byte(repositoryEnrichment), 0o600))
 	tree, err := repo.Worktree()
 	require.NoError(t, err)
 	_, err = tree.Add(enrich.RepositoryFile)
@@ -135,7 +136,7 @@ locked: [supplier]
 
 func TestLoadEnrichment(t *testing.T) {
 	t.Parallel()
-	dir := enrichedRepository(t, repositoryEnrichment)
+	dir := enrichedRepository(t)
 	org := filepath.Join(t.TempDir(), "org.yaml")
 	require.NoError(t, os.WriteFile(org, []byte(organizationEnrichment), 0o600))
 
@@ -187,7 +188,7 @@ func TestLoadEnrichment(t *testing.T) {
 
 func TestLoadEnrichmentTurnedOff(t *testing.T) {
 	t.Parallel()
-	dir := enrichedRepository(t, repositoryEnrichment)
+	dir := enrichedRepository(t)
 	node := func() *protosbom.NodeList {
 		return &protosbom.NodeList{Nodes: []*protosbom.Node{{Id: "root", Name: "widgets"}}, RootElements: []string{"root"}}
 	}
@@ -298,7 +299,7 @@ func TestExtRefApplyOnce(t *testing.T) {
 // repository variables come from.
 func TestLoadEnrichmentGivenOnly(t *testing.T) {
 	t.Parallel()
-	dir := enrichedRepository(t, repositoryEnrichment)
+	dir := enrichedRepository(t)
 	root := func() *protosbom.NodeList {
 		n := &protosbom.Node{Id: "root", Name: "widgets"}
 		api.SetCodebase(n, "npm:apps/dashboard")
