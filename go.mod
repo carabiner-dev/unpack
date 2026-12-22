@@ -10,6 +10,7 @@ require (
 	github.com/carabiner-dev/hasher v0.3.0
 	github.com/carabiner-dev/protograph v0.1.0
 	github.com/carabiner-dev/termtable v1.1.3
+	github.com/carabiner-dev/vcslocator v0.5.3
 	github.com/carabiner-dev/yamplate v0.2.0
 	github.com/chainguard-dev/clog v1.8.1
 	github.com/fatih/color v1.19.0
@@ -50,7 +51,6 @@ require (
 	github.com/carabiner-dev/openeox v1.0.0 // indirect
 	github.com/carabiner-dev/osv v0.1.2 // indirect
 	github.com/carabiner-dev/spdx3 v0.1.0 // indirect
-	github.com/carabiner-dev/vcslocator v0.5.2 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
