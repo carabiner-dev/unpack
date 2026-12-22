@@ -20,3 +20,10 @@ jobs:
       attestations: write # To push the results and the report to the attestation store
       contents: read
     uses: policylabs/actions/.github/workflows/osps-baseline.yaml@main # Unpinned as it is under evaluation
+    with:
+      # The same paths the SBOM of a release leaves out: the fixtures of the
+      # tests, which hold manifests that are not codebases of the repository,
+      # and the build output.
+      sbom-ignore: |
+        testdata
+        dist
