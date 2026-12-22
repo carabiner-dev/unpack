@@ -287,3 +287,50 @@ func TestAttestationCarriesTheSubjects(t *testing.T) {
 	require.Equal(t, map[string]string{"sha1": commit}, statement.Subject[0].Digest)
 	require.Equal(t, "git+https://github.com/example/widget@"+commit, statement.Subject[0].DownloadLocation)
 }
+
+func TestSetDownloadLocations(t *testing.T) {
+	t.Parallel()
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	source := &attestedSource{Repository: dependencies.Repository{URL: "https://github.com/example/widgets", Commit: commit}}
+	graph := func() (*sbom.NodeList, map[string]*sbom.Node) {
+		repo := &sbom.Node{Id: "repo", Name: "example/widgets"}
+		api.SetCodebase(repo, "golang:.")
+		dash := &sbom.Node{Id: "dash", Name: "dashboard"}
+		api.SetCodebase(dash, "npm:apps/dashboard")
+		given := &sbom.Node{Id: "given", Name: "given", UrlDownload: "https://example.com/given.tgz"}
+		api.SetCodebase(given, "npm:given")
+		dep := &sbom.Node{Id: "dep", Name: "left-pad"}
+		nodes := map[string]*sbom.Node{"repo": repo, "dash": dash, "given": given, "dep": dep}
+		return &sbom.NodeList{Nodes: []*sbom.Node{repo, dash, given, dep}, RootElements: []string{"repo"}}, nodes
+	}
+
+	// The root is the repository at the commit, a codebase it contains
+	// its directory there, and a dependency is neither.
+	nl, nodes := graph()
+	setDownloadLocations(nl, source)
+	require.Equal(t, "git+https://github.com/example/widgets@"+commit, nodes["repo"].GetUrlDownload())
+	require.Equal(t, "git+https://github.com/example/widgets@"+commit+"#apps/dashboard", nodes["dash"].GetUrlDownload())
+	require.Equal(t, "https://example.com/given.tgz", nodes["given"].GetUrlDownload())
+	require.Empty(t, nodes["dep"].GetUrlDownload())
+
+	// Read from a directory below the top, the codebases are below it.
+	nl, nodes = graph()
+	below := *source
+	below.Path = "services"
+	setDownloadLocations(nl, &below)
+	require.Equal(t, "git+https://github.com/example/widgets@"+commit+"#services", nodes["repo"].GetUrlDownload())
+	require.Equal(t, "git+https://github.com/example/widgets@"+commit+"#services/apps/dashboard", nodes["dash"].GetUrlDownload())
+
+	// A root that is no codebase is still what was read.
+	plain := &sbom.Node{Id: "plain"}
+	setDownloadLocations(&sbom.NodeList{Nodes: []*sbom.Node{plain}, RootElements: []string{"plain"}}, source)
+	require.Equal(t, "git+https://github.com/example/widgets@"+commit, plain.GetUrlDownload())
+
+	// No repository, or one with no origin: nothing to say.
+	for _, none := range []*attestedSource{nil, {}, {Repository: dependencies.Repository{Commit: commit}}} {
+		nl, nodes = graph()
+		setDownloadLocations(nl, none)
+		require.Empty(t, nodes["repo"].GetUrlDownload())
+	}
+	setDownloadLocations(nil, source)
+}

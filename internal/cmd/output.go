@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -156,6 +157,32 @@ func versionedPurl(purl, ver, commit string) string {
 	}
 	parsed.Version = ver
 	return parsed.ToString()
+}
+
+// setDownloadLocations says, on the components that are the code that was
+// read, where to get that code: the VCS locator of the revision of the
+// repository, down to the directory of the codebase
+// (git+https://host/org/repo@commit#dir, as SPDX writes one). Those are
+// the roots of the list and the tops of the codebases in it, the ones a
+// repository node contains included. A component that already says where
+// it is downloaded from keeps what it says, and code that was read from no
+// repository, or from one with no origin, gets nothing.
+func setDownloadLocations(nl *sbom.NodeList, source *attestedSource) {
+	if nl == nil || source == nil || source.Repository.URL == "" {
+		return
+	}
+	for _, n := range nl.GetNodes() {
+		if n.GetUrlDownload() != "" {
+			continue
+		}
+		isCodebase := slices.ContainsFunc(n.GetProperties(), func(p *sbom.Property) bool {
+			return p.GetName() == api.PropertyCodebase
+		})
+		if !isCodebase && !slices.Contains(nl.GetRootElements(), n.GetId()) {
+			continue
+		}
+		n.UrlDownload = source.Repository.Locator(path.Join(source.Path, codebasePath(n)))
+	}
 }
 
 // codebasePath is the directory of the codebase a root node is of,
