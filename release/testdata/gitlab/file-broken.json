@@ -1,0 +1,8 @@
+{
+  "file_name": "x",
+  "file_path": "x",
+  "size": 3,
+  "encoding": "base64",
+  "content": "!!!not base64",
+  "ref": "HEAD"
+}
