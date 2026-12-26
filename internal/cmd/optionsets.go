@@ -35,6 +35,10 @@ type formatOptions struct {
 
 	// Sign signs the attestation into a sigstore bundle (implies Attest).
 	Sign bool
+
+	// Push names the repositories, as collector URIs, to store the
+	// attestation in once it is written (implies Attest).
+	Push []string
 }
 
 var _ command.OptionsSet = (*formatOptions)(nil)
@@ -57,6 +61,10 @@ func (fo *formatOptions) Config() *command.OptionsSetConfig {
 					Long: "sign",
 					Help: "sign the attestation into a sigstore bundle (implies --attest)",
 				},
+				"push": {
+					Long: "push",
+					Help: "collector URI of a repository to store the attestation in, of any type that can be written to (oci:registry/repository, github:org/repo, release:org/repo@tag); repeatable, implies --attest",
+				},
 			},
 		}
 	}
@@ -75,6 +83,9 @@ func (fo *formatOptions) AddFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().BoolVar(
 		&fo.Sign, fo.Config().LongFlag("sign"), false, fo.Config().HelpText("sign"),
 	)
+	cmd.PersistentFlags().StringArrayVar(
+		&fo.Push, fo.Config().LongFlag("push"), nil, fo.Config().HelpText("push"),
+	)
 }
 
 // Validate checks the format options, applying the --sign implies --attest
@@ -85,9 +96,17 @@ func (fo *formatOptions) Validate() error {
 		errs = append(errs, errors.New("invalid format"))
 	}
 
-	// --sign implies --attest
-	if fo.Sign {
+	// --sign implies --attest, and so does --push: what a repository of
+	// attestations stores is an attestation.
+	if fo.Sign || len(fo.Push) > 0 {
 		fo.Attest = true
+	}
+	// Each repository is opened here, before anything is extracted: a
+	// type that is unknown or cannot store is not found out at the end.
+	for _, uri := range fo.Push {
+		if _, err := storerFromURI(uri); err != nil {
+			errs = append(errs, fmt.Errorf("--push: %w", err))
+		}
 	}
 
 	if fo.Attest && !slices.Contains(sbomFormats, fo.Format) {
@@ -105,7 +124,7 @@ func (fo *formatOptions) Validate() error {
 // caller's behalf that moves.
 func (fo *formatOptions) DefaultToSPDX(cmd *cobra.Command) {
 	flag := fo.Config().LongFlag("format")
-	if (fo.Attest || fo.Sign) &&
+	if (fo.Attest || fo.Sign || len(fo.Push) > 0) &&
 		!cmd.Flags().Changed(flag) && !cmd.PersistentFlags().Changed(flag) {
 		fo.Format = formatSPDX3
 	}

@@ -425,7 +425,7 @@ func handleCodeBase(ctx context.Context, opts *extractOptions, s *signer.Signer,
 	if err != nil {
 		return err
 	}
-	return writeExtraction(opts, s, extraction, id, source)
+	return writeExtraction(ctx, opts, s, extraction, id, source)
 }
 
 // unifiedOutputID names the output of --unified where a codebase's id
@@ -443,7 +443,7 @@ func handleUnified(ctx context.Context, opts *extractOptions, s *signer.Signer, 
 	if err != nil {
 		return err
 	}
-	return writeExtraction(opts, s, extraction, unifiedOutputID, &attestedSource{Repository: repository, Unified: true})
+	return writeExtraction(ctx, opts, s, extraction, unifiedOutputID, &attestedSource{Repository: repository, Unified: true})
 }
 
 // readSource says where the code under a path comes from, for what is
@@ -504,7 +504,7 @@ func readRepository(dir string) (dependencies.Repository, error) {
 // entities and references given, in the format and to the place chosen. id
 // names the output when it goes to a directory, and source says where the
 // code came from, for the subjects of an attestation.
-func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Extraction, id string, source *attestedSource) error {
+func writeExtraction(ctx context.Context, opts *extractOptions, s *signer.Signer, extraction *api.Extraction, id string, source *attestedSource) error {
 	if extraction == nil || extraction.NodeList == nil {
 		return errors.New("no dependency data found")
 	}
@@ -560,19 +560,7 @@ func writeExtraction(opts *extractOptions, s *signer.Signer, extraction *api.Ext
 		return err
 	}
 	document := append([]documentOption{withAuthors(opts.DocumentAuthors()), withContexts(extraction.Contexts)}, configured...)
-	switch {
-	case opts.Sign:
-		err = nodeListToSignedAttestation(s, wr, format, nodelist, source, document...)
-	case opts.Attest:
-		err = nodeListToAttestation(wr, format, nodelist, source, document...)
-	default:
-		err = nodeListToSbom(wr, format, nodelist, document...)
-	}
-
-	if err != nil {
-		return fmt.Errorf("rendering SBOM: %w", err)
-	}
-	return nil
+	return opts.render(ctx, s, wr, format, nodelist, source, document...)
 }
 
 // codebaseOutputFilename generates the output filename for a codebase ID.
