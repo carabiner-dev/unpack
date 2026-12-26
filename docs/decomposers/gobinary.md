@@ -57,7 +57,7 @@ usr/local/bin/tool                          (file, sha256)
 | Version | `Main.Version` | Omitted when Go stamped `(devel)`; `DecomposerOptions.Version` overrides either way |
 | PURL | computed | `pkg:golang/{module}@{version}` |
 | Primary purpose | fixed | `APPLICATION` |
-| VCS reference | `vcs.revision` setting | SHA-1 of the commit the binary was built from, when built with VCS stamping; `DecomposerOptions.CommitHash` overrides |
+| VCS reference | `vcs.revision` setting | SHA-1 of the commit the binary was built from, when built with VCS stamping; `DecomposerOptions.CommitHash` overrides. Located as `git+<repository>@<commit>` when the module's repository is known (from enrichment, or a `github.com`, `bitbucket.org` or `codeberg.org` module path), which is what the SPDX formats write; the bare hash otherwise |
 | `go:package` property | `Path` | The main package that was built (`example.com/app/cmd/app`) |
 | `goos`, `goarch` properties | build settings | The target platform |
 

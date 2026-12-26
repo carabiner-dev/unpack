@@ -191,6 +191,66 @@ func TestExtractArtifactVersionOverride(t *testing.T) {
 	assert.Equal(t, "pkg:golang/"+thisModule+"@v9.9.9", root.GetIdentifiers()[int32(sbom.SoftwareIdentifierType_PURL)])
 	require.Len(t, root.GetExternalReferences(), 1)
 	assert.Equal(t, "abc123", root.GetExternalReferences()[0].GetHashes()[int32(sbom.HashAlgorithm_SHA1)])
+	assert.Equal(t, "git+https://github.com/carabiner-dev/unpack@abc123", root.GetExternalReferences()[0].GetUrl(),
+		"the commit is located in the repository the module's path names")
+}
+
+func TestLocateCommit(t *testing.T) {
+	t.Parallel()
+	const commit = "00ba269e9abb594e148f584d703c3ef08478c3ec"
+	sha1 := int32(sbom.HashAlgorithm_SHA1)
+	commitRef := func() *sbom.ExternalReference {
+		return &sbom.ExternalReference{Type: sbom.ExternalReference_VCS, Hashes: map[int32]string{sha1: commit}}
+	}
+	website := &sbom.ExternalReference{Type: sbom.ExternalReference_WEBSITE, Url: "https://example.com"}
+	for name, tc := range map[string]struct {
+		module string
+		refs   []*sbom.ExternalReference
+		want   []string // the URL of each reference left, in order
+	}{
+		"a module on a host of repositories": {
+			module: "github.com/acme/app", refs: []*sbom.ExternalReference{commitRef()},
+			want: []string{"git+https://github.com/acme/app@" + commit},
+		},
+		"a module in a directory, at a major version": {
+			module: "github.com/acme/app/tools/v2", refs: []*sbom.ExternalReference{website, commitRef()},
+			want: []string{"https://example.com", "git+https://github.com/acme/app@" + commit},
+		},
+		"the repository enrichment found wins, and is folded in": {
+			module: "example.com/vanity/app",
+			refs: []*sbom.ExternalReference{
+				{Type: sbom.ExternalReference_VCS, Url: "https://gitlab.com/group/sub/app"}, commitRef(),
+			},
+			want: []string{"git+https://gitlab.com/group/sub/app@" + commit},
+		},
+		"a module whose repository is not known keeps the hash": {
+			module: "example.com/vanity/app", refs: []*sbom.ExternalReference{commitRef()},
+			want: []string{""},
+		},
+		"no commit leaves the repository as it was": {
+			module: "github.com/acme/app",
+			refs:   []*sbom.ExternalReference{{Type: sbom.ExternalReference_VCS, Url: "https://github.com/acme/app"}},
+			want:   []string{"https://github.com/acme/app"},
+		},
+	} {
+		root := &sbom.Node{ExternalReferences: tc.refs}
+		locateCommit(root, tc.module)
+		got := make([]string, 0, len(root.GetExternalReferences()))
+		for _, ref := range root.GetExternalReferences() {
+			got = append(got, ref.GetUrl())
+		}
+		assert.Equal(t, tc.want, got, name)
+	}
+
+	for path, want := range map[string]string{
+		"github.com/acme/app":        "https://github.com/acme/app",
+		"bitbucket.org/acme/app/sub": "https://bitbucket.org/acme/app",
+		"gitlab.com/group/sub/app":   "",
+		"golang.org/x/mod":           "",
+		"github.com/acme":            "",
+	} {
+		assert.Equal(t, want, moduleRepository(path), path)
+	}
 }
 
 func TestModuleSetFromBuildInfo(t *testing.T) {

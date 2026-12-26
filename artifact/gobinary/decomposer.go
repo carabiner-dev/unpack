@@ -171,6 +171,7 @@ func (d *Decomposer) ExtractArtifactWithContext(
 			continue
 		}
 		root.PrimaryPurpose = []sbom.Purpose{sbom.Purpose_APPLICATION}
+		locateCommit(root, set.Main.Path)
 		for _, p := range []struct{ name, value string }{
 			{PropertyPackage, bi.Path},
 			{PropertyGOOS, settings["GOOS"]},
@@ -270,4 +271,70 @@ var _ api.ContextReporter = (*Decomposer)(nil)
 // the build information embedded in a binary already built.
 func (d *Decomposer) GenerationContext() api.GenerationContext {
 	return api.ContextAnalyzed
+}
+
+// locateCommit gives the reference to the commit a binary was built from
+// the locator of that commit: git+<repository>@<commit>, the form the
+// repository node of a source SBOM carries. The graph builder records the
+// commit as a reference with its hash and no URL, which is all a commit
+// says of itself; a reference without a locator is one the SPDX formats
+// cannot write, so the SBOM of a binary, and of an image holding it, said
+// nothing of the revision it came from.
+//
+// The repository is the one already known for the module (a reference
+// with a URL, as enrichment writes it) or the one its path names on a
+// host whose paths are repositories. That reference is folded into the
+// commit's: the commit says both. A module whose repository is not known
+// keeps the bare hash.
+func locateCommit(root *sbom.Node, modulePath string) {
+	var commit *sbom.ExternalReference
+	repository := ""
+	kept := make([]*sbom.ExternalReference, 0, len(root.GetExternalReferences()))
+	for _, ref := range root.GetExternalReferences() {
+		if ref.GetType() != sbom.ExternalReference_VCS {
+			kept = append(kept, ref)
+			continue
+		}
+		switch {
+		case ref.GetUrl() == "" && commit == nil && ref.GetHashes()[int32(sbom.HashAlgorithm_SHA1)] != "":
+			commit = ref
+			kept = append(kept, ref)
+		case ref.GetUrl() != "" && len(ref.GetHashes()) == 0 && repository == "":
+			// The module's repository alone: folded into the commit's.
+			repository = strings.TrimPrefix(ref.GetUrl(), "git+")
+		default:
+			kept = append(kept, ref)
+		}
+	}
+	if commit == nil {
+		return
+	}
+	if repository == "" {
+		repository = moduleRepository(modulePath)
+	}
+	if repository == "" {
+		return
+	}
+	commit.Url = "git+" + repository + "@" + commit.GetHashes()[int32(sbom.HashAlgorithm_SHA1)]
+	root.ExternalReferences = kept
+}
+
+// repositoryHosts are the hosts where the first two segments of a module's
+// path after the host are its repository, whatever follows (a directory of
+// the repository, a major version).
+var repositoryHosts = map[string]bool{
+	"github.com":    true,
+	"bitbucket.org": true,
+	"codeberg.org":  true,
+}
+
+// moduleRepository is the URL of the repository a module's path names, or
+// empty when the path does not say: a vanity import path, or a host where
+// a repository may sit at any depth.
+func moduleRepository(modulePath string) string {
+	parts := strings.Split(modulePath, "/")
+	if len(parts) < 3 || !repositoryHosts[parts[0]] || parts[1] == "" || parts[2] == "" {
+		return ""
+	}
+	return "https://" + strings.Join(parts[:3], "/")
 }
