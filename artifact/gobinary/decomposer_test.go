@@ -191,6 +191,21 @@ func TestExtractArtifactVersionOverride(t *testing.T) {
 	assert.Equal(t, "pkg:golang/"+thisModule+"@v9.9.9", root.GetIdentifiers()[int32(sbom.SoftwareIdentifierType_PURL)])
 	require.Len(t, root.GetExternalReferences(), 1)
 	assert.Equal(t, "abc123", root.GetExternalReferences()[0].GetHashes()[int32(sbom.HashAlgorithm_SHA1)])
+	assert.Equal(t, "git+https://github.com/carabiner-dev/unpack@abc123", root.GetExternalReferences()[0].GetUrl(),
+		"the commit is located in the repository the module's path names")
+}
+
+func TestModuleRepository(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{
+		"github.com/acme/app":        "https://github.com/acme/app",
+		"bitbucket.org/acme/app/sub": "https://bitbucket.org/acme/app",
+		"gitlab.com/group/sub/app":   "",
+		"golang.org/x/mod":           "",
+		"github.com/acme":            "",
+	} {
+		assert.Equal(t, want, moduleRepository(path), path)
+	}
 }
 
 func TestModuleSetFromBuildInfo(t *testing.T) {

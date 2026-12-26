@@ -189,6 +189,15 @@ func (d *Decomposer) ExtractArtifactWithContext(
 		client.Logger = logging.FromContext(ctx)
 		rust.EnrichNodes(client, nodes)
 	}
+
+	// The commit the caller gave is located in the repository enrichment
+	// found for the program, so that the formats that need a locator can
+	// write it. The record itself names no repository.
+	for _, id := range nl.GetRootElements() {
+		if root := nl.GetNodeByID(id); root != nil {
+			executable.LocateCommit(root, "")
+		}
+	}
 	return nl, nil
 }
 
@@ -280,6 +289,11 @@ func BuildNodeList(info *VersionInfo, opts *api.DecomposerOptions) (*sbom.NodeLi
 	}
 	nl.AddRootNode(rootNode)
 	nodes[rootIdx] = rootNode
+	// A program published as a crate is enriched as one: its repository is
+	// where its commit is located.
+	if root.Source == SourceCratesIO {
+		cratesIO[rust.PackageKey{Name: root.Name, Version: version}] = rootNode
+	}
 
 	// Walk from the root, creating each crate's node on first sight and
 	// relating it to whatever requires it.

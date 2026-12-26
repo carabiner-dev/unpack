@@ -171,6 +171,9 @@ func (d *Decomposer) ExtractArtifactWithContext(
 			continue
 		}
 		root.PrimaryPurpose = []sbom.Purpose{sbom.Purpose_APPLICATION}
+		// The commit is located in the module's repository, so that the
+		// formats that need a locator can write it.
+		executable.LocateCommit(root, moduleRepository(set.Main.Path))
 		for _, p := range []struct{ name, value string }{
 			{PropertyPackage, bi.Path},
 			{PropertyGOOS, settings["GOOS"]},
@@ -270,4 +273,24 @@ var _ api.ContextReporter = (*Decomposer)(nil)
 // the build information embedded in a binary already built.
 func (d *Decomposer) GenerationContext() api.GenerationContext {
 	return api.ContextAnalyzed
+}
+
+// repositoryHosts are the hosts where the first two segments of a module's
+// path after the host are its repository, whatever follows (a directory of
+// the repository, a major version).
+var repositoryHosts = map[string]bool{
+	"github.com":    true,
+	"bitbucket.org": true,
+	"codeberg.org":  true,
+}
+
+// moduleRepository is the URL of the repository a module's path names, or
+// empty when the path does not say: a vanity import path, or a host where
+// a repository may sit at any depth.
+func moduleRepository(modulePath string) string {
+	parts := strings.Split(modulePath, "/")
+	if len(parts) < 3 || !repositoryHosts[parts[0]] || parts[1] == "" || parts[2] == "" {
+		return ""
+	}
+	return "https://" + strings.Join(parts[:3], "/")
 }
