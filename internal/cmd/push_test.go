@@ -69,6 +69,12 @@ func TestFormatOptionsPush(t *testing.T) {
 	opts = formatOptions{Format: formatSPDX3, Push: []string{"ghcr.io/example/app"}}
 	require.ErrorContains(t, opts.Validate(), "is not a repository")
 
+	opts = formatOptions{Format: formatSPDX3, Push: []string{"carrier-pigeon:coop"}}
+	require.ErrorContains(t, opts.Validate(), "repository type unknown")
+
+	opts = formatOptions{Format: formatSPDX3, Push: []string{"https://example.com/attestations.jsonl"}}
+	require.ErrorContains(t, opts.Validate(), "cannot be written to")
+
 	opts = formatOptions{Format: formatTree, Push: []string{"oci:ghcr.io/example/app:v1"}}
 	require.Error(t, opts.Validate(), "a tree is nothing to push")
 }

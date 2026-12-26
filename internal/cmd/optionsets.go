@@ -63,7 +63,7 @@ func (fo *formatOptions) Config() *command.OptionsSetConfig {
 				},
 				"push": {
 					Long: "push",
-					Help: "collector URI of a repository to store the attestation in (oci:registry/repository, github:org/repo); repeatable, implies --attest",
+					Help: "collector URI of a repository to store the attestation in, of any type that can be written to (oci:registry/repository, github:org/repo, release:org/repo@tag); repeatable, implies --attest",
 				},
 			},
 		}
@@ -101,9 +101,11 @@ func (fo *formatOptions) Validate() error {
 	if fo.Sign || len(fo.Push) > 0 {
 		fo.Attest = true
 	}
+	// Each repository is opened here, before anything is extracted: a
+	// type that is unknown or cannot store is not found out at the end.
 	for _, uri := range fo.Push {
-		if moniker, _, has := strings.Cut(uri, ":"); !has || moniker == "" {
-			errs = append(errs, fmt.Errorf("--push %q is not a repository: name it as type:location (oci:registry/repository)", uri))
+		if _, err := storerFromURI(uri); err != nil {
+			errs = append(errs, fmt.Errorf("--push: %w", err))
 		}
 	}
 
