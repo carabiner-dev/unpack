@@ -9,7 +9,6 @@ import (
 
 	"github.com/carabiner-dev/command/output"
 	"github.com/carabiner-dev/protograph"
-	"github.com/policylabs/signer"
 	"github.com/protobom/protobom/pkg/sbom"
 	"github.com/spf13/cobra"
 
@@ -183,18 +182,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			switch {
-			case opts.Sign:
-				err = nodeListToSignedAttestation(signer.NewSigner(), wr, format, nodelist, nil, document...)
-			case opts.Attest:
-				err = nodeListToAttestation(wr, format, nodelist, nil, document...)
-			default:
-				err = nodeListToSbom(wr, format, nodelist, document...)
-			}
-			if err != nil {
-				return fmt.Errorf("rendering SBOM: %w", err)
-			}
-			return nil
+			return opts.render(cmd.Context(), nil, wr, format, nodelist, nil, document...)
 		},
 	}
 
