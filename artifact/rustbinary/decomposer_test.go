@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/carabiner-dev/unpack/api/v1"
+	"github.com/carabiner-dev/unpack/artifact/internal/executable"
 	"github.com/carabiner-dev/unpack/artifact/internal/exetest"
 	"github.com/carabiner-dev/unpack/source/rust"
 )
@@ -146,6 +147,25 @@ func TestBuildNodeList(t *testing.T) {
 		// Only crates.io packages are offered for enrichment, and the
 		// root is not among them.
 		assert.Equal(t, map[rust.PackageKey]*sbom.Node{{Name: "either", Version: "1.18.0"}: either}, cratesIO)
+	})
+
+	t.Run("a program published as a crate is enriched as one", func(t *testing.T) {
+		t.Parallel()
+		published, err := DecodeRecord(compress(t,
+			`{"packages":[{"name":"tool","version":"1.2.3","source":"crates.io","root":true}]}`))
+		require.NoError(t, err)
+		nl, cratesIO, err := BuildNodeList(published, &api.DecomposerOptions{CommitHash: "abc123"})
+		require.NoError(t, err)
+		root := nl.GetNodeByID(nl.GetRootElements()[0])
+		assert.Equal(t, map[rust.PackageKey]*sbom.Node{{Name: "tool", Version: "1.2.3"}: root}, cratesIO)
+
+		// With the repository enrichment writes, the commit is located in it.
+		root.ExternalReferences = append(root.ExternalReferences, &sbom.ExternalReference{
+			Type: sbom.ExternalReference_VCS, Url: "https://github.com/acme/tool",
+		})
+		executable.LocateCommit(root, "")
+		require.Len(t, root.GetExternalReferences(), 1)
+		assert.Equal(t, "git+https://github.com/acme/tool@abc123", root.GetExternalReferences()[0].GetUrl())
 	})
 
 	t.Run("build dependencies on request", func(t *testing.T) {

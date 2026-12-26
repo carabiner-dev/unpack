@@ -63,7 +63,7 @@ usr/local/bin/tool                          (file, sha256)
 | Primary purpose | fixed | `APPLICATION` |
 | `cargo:source` property | `source` | Set when the root is not from crates.io, which it never is: `local` for a workspace crate |
 | `cargo-auditable:format` property | `format` | The record's format revision |
-| VCS reference | `DecomposerOptions.CommitHash` | The record carries no VCS data; the caller may |
+| VCS reference | `DecomposerOptions.CommitHash` | The record carries no VCS data; the caller may give the commit. It is located as `git+<repository>@<commit>` when enrichment finds the program's repository (a root from crates.io), which is what the SPDX formats write; the bare hash otherwise |
 
 ### Per dependency
 
