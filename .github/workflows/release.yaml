@@ -18,7 +18,11 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-      
+      packages: write # To push the image and what is attached to it
+
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+
     steps:
       - name: Setup bnd
         uses: carabiner-dev/actions/install/bnd@2f56fd66c5ef961f72bca3dbacbbfbd9acc717ee # v1.3.2
@@ -37,10 +41,26 @@ jobs:
       - name: Install tejolote
         uses: kubernetes-sigs/release-actions/setup-tejolote@b5b8280a60e6e20607f77068011269b982c60971 # v0.4.5
 
+      - name: Install ko
+        uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
+        with:
+          version: v0.18.1
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.2
+
       - name: Set tag output
         id: tag
         run: echo "tag_name=${GITHUB_REF#refs/*/}" >> "$GITHUB_OUTPUT"
-  
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KO_ACTOR: ${{ github.actor }}
+        run: echo "$GITHUB_TOKEN" | ko login ghcr.io --username "$KO_ACTOR" --password-stdin
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         id: goreleaser
@@ -49,6 +69,39 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build and push multi-arch image
+        id: image
+        env:
+          KO_DOCKER_REPO: ${{ env.IMAGE }}
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          # ko writes no SBOM of its own: unpack attaches its own below.
+          ko build . \
+            --bare \
+            --sbom=none \
+            --platform=linux/amd64,linux/arm64 \
+            --tags="${TAG_NAME},latest"
+
+          # The digests are read back from the registry: the index is the
+          # hash of the raw manifest bytes, the image of each platform is
+          # one of its members.
+          skopeo inspect --raw "docker://${IMAGE}:${TAG_NAME}" > "${RUNNER_TEMP}/index.json"
+          {
+            echo "sha256:$(sha256sum "${RUNNER_TEMP}/index.json" | cut -d' ' -f1)"
+            jq -r '.manifests[].digest' "${RUNNER_TEMP}/index.json"
+          } > "${RUNNER_TEMP}/image-digests"
+          echo "index=$(head -n1 "${RUNNER_TEMP}/image-digests")" >> "$GITHUB_OUTPUT"
+          cat "${RUNNER_TEMP}/image-digests"
+
+      - name: Sign the images with cosign
+        run: |
+          set -euo pipefail
+          # The index and the image of each platform, each by digest.
+          while read -r digest; do
+            cosign sign --yes "${IMAGE}@${digest}"
+          done < "${RUNNER_TEMP}/image-digests"
+
       - name: Generate Provenance
         id: tejolote
         env:
@@ -56,6 +109,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
             tejolote attest --artifacts github://${{github.repository}}/${{ steps.tag.outputs.tag_name }} github://${{github.repository}}/"${GITHUB_RUN_ID}" --output provenance.json
+            # The images are subjects of the provenance too: the index
+            # and the image of each platform.
+            subjects=$(jq -Rn --arg name "${IMAGE}" \
+              '[inputs | {name: $name, digest: {sha256: sub("^sha256:"; "")}}]' < "${RUNNER_TEMP}/image-digests")
+            jq --argjson subs "$subjects" '.subject = (.subject + $subs)' provenance.json > provenance.subjects.json
+            mv provenance.subjects.json provenance.json
             bnd statement provenance.json -o unpack-${{ steps.tag.outputs.tag_name }}.provenance.json
             gh release upload ${{ steps.tag.outputs.tag_name }} unpack-${{ steps.tag.outputs.tag_name }}.provenance.json
             bnd push ${{github.repository}} unpack-${{ steps.tag.outputs.tag_name }}.provenance.json
@@ -69,4 +128,17 @@ jobs:
           # which is not a codebase of the repository.
           go run . extract . --ignore=testdata --ignore=dist -f spdx3 > /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx3.json
           gh release upload ${{ steps.tag.outputs.tag_name }} /tmp/unpack-${{ steps.tag.outputs.tag_name }}.spdx3.json
-          
+
+      - name: Attach an SBOM to each image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # One SBOM for the index and one for the image of each platform,
+          # each signed and stored in the registry as a referrer of what
+          # it describes. This runs last: a failure here leaves the rest
+          # of the release published.
+          go build -o "${RUNNER_TEMP}/unpack" .
+          while read -r digest; do
+            "${RUNNER_TEMP}/unpack" image -f spdx3 --sign \
+              --push "oci:${IMAGE}@${digest}" "${IMAGE}@${digest}" > /dev/null
+          done < "${RUNNER_TEMP}/image-digests"
