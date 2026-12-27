@@ -302,9 +302,12 @@ to the current directory.
 
 			unpacker.Options.Networking = networkLevel(opts.Networking)
 
-			// Ensure the output directory exists when writing to files
+			// Ensure the output directory exists when writing to files.
+			// It is left readable to all: what is written there is to be
+			// published, often by another step of a pipeline running as
+			// someone else.
 			if opts.OutputPath != "" {
-				if err := os.MkdirAll(opts.OutputPath, os.FileMode(0o755)); err != nil {
+				if err := os.MkdirAll(opts.OutputPath, os.FileMode(0o755)); err != nil { //nolint:gosec // G301: see above
 					return fmt.Errorf("creating output directory: %w", err)
 				}
 			}
