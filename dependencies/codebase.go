@@ -4,7 +4,10 @@
 package dependencies
 
 import (
-	core "github.com/carabiner-dev/core/api/carabiner/core/v1"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
 )
 
 // Codebase is the DecomposableSubject consumed by the dependencies unpacker. It
@@ -26,23 +29,90 @@ type CodebaseInfo struct {
 	AbsPath  string // Absolute filesystem path
 }
 
-// GenerateCodebaseID creates a codebase ID from language and relative path in
-// the platform's canonical form (core.CodebaseSourceID): forward slashes, no
-// leading "./", no trailing slash, "." for the root. The same codebase gets
-// the same id here and on the platform, which keys its record by it.
+// CodebaseRootPath is the canonical path of a codebase at the root of the
+// scanned directory.
+const CodebaseRootPath = "."
+
+// maxLanguageLength is how long a language's name may be.
+const maxLanguageLength = 63
+
+// ErrInvalidCodebaseID marks a codebase identifier, language or path that
+// cannot be made canonical.
+var ErrInvalidCodebaseID = errors.New("invalid codebase identifier")
+
+// A codebase is named "<language>:<path>". The functions here define the
+// canonical form of that name, so the same codebase gets the same id
+// however its path was spelled. The form is unpack's: whatever keeps a
+// record of codebases by their id follows it.
+
+// ValidateLanguage checks a language's name: 1 to 63 characters of
+// [a-z0-9_.-], starting and ending with a letter or digit.
+func ValidateLanguage(language string) error {
+	if language == "" || len(language) > maxLanguageLength ||
+		!isLowerAlphanumeric(language[0]) || !isLowerAlphanumeric(language[len(language)-1]) {
+		return fmt.Errorf("%w: language %q must be 1 to %d characters of [a-z0-9_.-], starting and ending with a letter or digit", ErrInvalidCodebaseID, language, maxLanguageLength)
+	}
+	for i := range len(language) {
+		if c := language[i]; !isLowerAlphanumeric(c) && c != '_' && c != '.' && c != '-' {
+			return fmt.Errorf("%w: language %q must be 1 to %d characters of [a-z0-9_.-], starting and ending with a letter or digit", ErrInvalidCodebaseID, language, maxLanguageLength)
+		}
+	}
+	return nil
+}
+
+func isLowerAlphanumeric(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+}
+
+// GenerateCodebaseID creates a codebase ID from language and relative path
+// in its canonical form: forward slashes, no leading "./", no trailing
+// slash, "." for the root.
 func GenerateCodebaseID(language, relativePath string) (string, error) {
-	return core.CodebaseSourceID(language, relativePath)
+	if err := ValidateLanguage(language); err != nil {
+		return "", err
+	}
+	canonical, err := CanonicalCodebasePath(relativePath)
+	if err != nil {
+		return "", err
+	}
+	return language + ":" + canonical, nil
 }
 
 // ParseCodebaseID parses a codebase ID into its language and canonical path,
 // accepting the forms unpack used to write ("golang:./backend") as well as
 // the canonical one.
-func ParseCodebaseID(id string) (language, path string, err error) {
-	return core.ParseCodebaseSourceID(id)
+func ParseCodebaseID(id string) (language, canonicalPath string, err error) {
+	language, p, ok := strings.Cut(id, ":")
+	if !ok {
+		return "", "", fmt.Errorf("%w: %q has no colon between language and path", ErrInvalidCodebaseID, id)
+	}
+	if err := ValidateLanguage(language); err != nil {
+		return "", "", err
+	}
+	canonicalPath, err = CanonicalCodebasePath(p)
+	if err != nil {
+		return "", "", err
+	}
+	return language, canonicalPath, nil
 }
 
-// CanonicalCodebasePath is core's canonical form of a path relative to the
-// scanned directory, so a path unpack computed compares equal to a parsed id.
+// CanonicalCodebasePath returns the canonical form of a path relative to
+// the scanned directory: forward slashes, no leading "./", no trailing
+// slash, no empty or "." segments, and "." for the root. A path that is
+// absolute, uses backslashes or climbs out of the directory is refused.
 func CanonicalCodebasePath(relativePath string) (string, error) {
-	return core.CanonicalCodebasePath(relativePath)
+	if relativePath == "" {
+		return "", fmt.Errorf("%w: empty path", ErrInvalidCodebaseID)
+	}
+	if strings.ContainsRune(relativePath, '\\') {
+		return "", fmt.Errorf("%w: path %q uses backslashes", ErrInvalidCodebaseID, relativePath)
+	}
+	if strings.HasPrefix(relativePath, "/") {
+		return "", fmt.Errorf("%w: path %q is absolute; it must be relative to the scanned directory", ErrInvalidCodebaseID, relativePath)
+	}
+	clean := path.Clean(relativePath)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("%w: path %q leaves the scanned directory", ErrInvalidCodebaseID, relativePath)
+	}
+	return clean, nil
 }
