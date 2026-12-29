@@ -5,7 +5,6 @@ go 1.26.0
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/carabiner-dev/command v0.3.5
-	github.com/carabiner-dev/core v0.0.0-20261222002907-ad524063356a
 	github.com/carabiner-dev/github v0.2.6
 	github.com/carabiner-dev/hasher v0.3.0
 	github.com/carabiner-dev/protograph v0.1.0

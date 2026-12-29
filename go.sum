@@ -106,8 +106,6 @@ github.com/c2sp/wycheproof v0.0.0-20260105152342-fca0d3ba9f12 h1:C34LW7dhWgjAaAO
 github.com/c2sp/wycheproof v0.0.0-20260105152342-fca0d3ba9f12/go.mod h1:U1QjrC6KepOmtVmJn3QsKOTd9HliGr/da5afPEhLRnk=
 github.com/carabiner-dev/command v0.3.5 h1:NyIqdLdvqXsVf635F+PAX3puNjbJvimO69KUZovMBuY=
 github.com/carabiner-dev/command v0.3.5/go.mod h1:TYbRYWplH9kuo+NPBVSvH51/6tgVSEVquQfYzqm75lE=
-github.com/carabiner-dev/core v0.0.0-20261222002907-ad524063356a h1:su/4S201kb0wuoY3yuvRBI1myS+M8LgtJoy0XMjTs0w=
-github.com/carabiner-dev/core v0.0.0-20261222002907-ad524063356a/go.mod h1:tMezqcNu3pWB09BDRAQX/8s4NXkPoEFrhge+aUzKW6Y=
 github.com/carabiner-dev/deadrop v0.0.0-20260228173914-d95e9ea2877d h1:Gl8o56PI73PE6YcDzUd49iJJBdp/ye/METanFm8gG64=
 github.com/carabiner-dev/deadrop v0.0.0-20260228173914-d95e9ea2877d/go.mod h1:lwgOJlVMxPu8jptfMKOMTTQntzBTTH38VyuvBeaXUVg=
 github.com/carabiner-dev/ghrfs v0.3.10 h1:Q95cpIpeXjg0iFKI9PfjAMX8iynoz0XkWAJTgatpiiA=

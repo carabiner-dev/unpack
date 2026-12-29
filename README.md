@@ -358,7 +358,7 @@ writes to a global logger.
 We welcome contributions! Whether it's reporting a bug, suggesting a feature, or submitting a pull request, your feedback is valuable.
 
 - **Open an Issue**: If you find a problem or have an idea for an improvement, please [open a new issue](https://github.com/carabiner-dev/unpack/issues).
-- **Pull Requests**: Feel free to fork the repository and submit a pull request with your changes.
+- **Pull Requests**: File an issue before sending a pull request, and read the [contributing guide](CONTRIBUTING.md) first.
 
 ## License
 
